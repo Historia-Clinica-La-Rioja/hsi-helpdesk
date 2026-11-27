@@ -1,5 +1,6 @@
-import { Component, inject, signal, OnInit } from '@angular/core';
-import { CommonModule } from '@angular/common';
+import { Component, inject, signal, OnInit, DestroyRef } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { CommonModule, Location } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { Router, ActivatedRoute } from '@angular/router';
 import { AuthService } from '../../../core/services/auth.service';
@@ -11,12 +12,14 @@ import { HsiHalftoneComponent } from '../../../shared/components/hsi-halftone/hs
   standalone: true,
   imports: [CommonModule, FormsModule, HsiRobotLogoComponent, HsiHalftoneComponent],
   templateUrl: './login-user.component.html',
-  styleUrl: './login.component.scss' 
+  styleUrl: './login.component.scss'
 })
 export class LoginUserComponent implements OnInit {
-  private authService = inject(AuthService);
-  private router = inject(Router);
-  private route = inject(ActivatedRoute); 
+  private readonly authService = inject(AuthService);
+  private readonly router = inject(Router);
+  private readonly route = inject(ActivatedRoute);
+  private readonly location = inject(Location);
+  private readonly destroyRef = inject(DestroyRef);
 
   hsiEmail = '';
   hsiDni = '';
@@ -29,43 +32,44 @@ export class LoginUserComponent implements OnInit {
   pendingSsoToken = '';
 
   ngOnInit(): void {
-    const navState = history.state;
-        if (navState && navState.sso_token) {
-      const ssoUsername = navState.sso_username;
-      
-      const cleanUser = (ssoUsername && !ssoUsername.endsWith('@hsi.local')) ? ssoUsername : '';
-      this.ssoUsername.set(cleanUser);
-      this.pendingSsoToken = navState.sso_token;
-      
-      this.showSsoModal.set(true);
+    const navState = history.state as {
+      sso_token?: string;
+      sso_username?: string;
+      sso_dni?: string;
+    } | null;
+
+    if (navState?.sso_token) {
+      this.openSsoModal(navState.sso_username, navState.sso_token, navState.sso_dni);
+      history.replaceState({}, '', '/login/user');
       return;
     }
-    this.route.queryParams.subscribe(params => {
-      const directToken = params['token'];
-      if (directToken) {
-        this.handleSSOLogin(directToken);
-      }
-    });
+
+    const directToken = this.route.snapshot.queryParamMap.get('token');
+    if (directToken) {
+      this.location.replaceState('/login/user');
+      this.handleSSOLogin(directToken);
+    }
   }
 
   handleSSOLogin(token: string): void {
     this.isLoading.set(true);
-    this.authService.loginSSO(token).subscribe({
-      next: (res: any) => {
-        this.isLoading.set(false);
-        
-        if (res && res.status === 'requires_registration') {
-          this.ssoUsername.set(res.data.username);
-          this.showSsoModal.set(true); 
-        } else {
-          this.router.navigate(['/home/tickets']); 
+    this.authService
+      .loginSSO(token)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (res: any) => {
+          this.isLoading.set(false);
+          if (res?.status === 'requires_registration') {
+            this.openSsoModal(res.data?.username, token, res.data?.dni);
+          } else {
+            this.router.navigate(['/home/tickets']);
+          }
+        },
+        error: err => {
+          this.isLoading.set(false);
+          this.errorMessage.set(err.message);
         }
-      },
-      error: (err) => {
-        this.isLoading.set(false);
-        this.errorMessage.set(err.message);
-      }
-    });
+      });
   }
 
   onCompleteSSO(): void {
@@ -76,19 +80,23 @@ export class LoginUserComponent implements OnInit {
     }
 
     this.isLoading.set(true);
-    // 🔥 Enviamos el email tipeado, el DNI y el Token
-    this.authService.completeSSORegistration(this.ssoUsername(), this.ssoDni, this.pendingSsoToken).subscribe({
-      next: () => {
-        this.isLoading.set(false);
-        this.showSsoModal.set(false);
-        this.router.navigate(['/home/tickets']);
-      },
-      error: (err) => {
-        this.isLoading.set(false);
-        this.errorMessage.set(err.message);
-      }
-    });
+    this.authService
+      .completeSSORegistration(this.ssoUsername().trim(), this.ssoDni.trim(), this.pendingSsoToken)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: () => {
+          this.isLoading.set(false);
+          this.showSsoModal.set(false);
+          this.pendingSsoToken = '';
+          this.router.navigate(['/home/tickets']);
+        },
+        error: err => {
+          this.isLoading.set(false);
+          this.errorMessage.set(err.message);
+        }
+      });
   }
+
   onSubmit(event: Event): void {
     event.preventDefault();
     this.isLoading.set(true);
@@ -100,15 +108,28 @@ export class LoginUserComponent implements OnInit {
       return;
     }
 
-    this.authService.loginHSI(this.hsiEmail, this.hsiDni).subscribe({
-      next: () => {
-        this.isLoading.set(false);
-        this.router.navigate(['/home']);
-      },
-      error: (err) => {
-        this.isLoading.set(false);
-        this.errorMessage.set(err.message);
-      }
-    });
+    this.authService
+      .loginHSI(this.hsiEmail, this.hsiDni)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: () => {
+          this.isLoading.set(false);
+          this.router.navigate(['/home']);
+        },
+        error: err => {
+          this.isLoading.set(false);
+          this.errorMessage.set(err.message);
+        }
+      });
+  }
+
+  private openSsoModal(username: string | undefined, token: string, dni?: string): void {
+    const cleanUser = username && !username.endsWith('@hsi.local') ? username : '';
+    this.ssoUsername.set(cleanUser);
+    if (dni) {
+      this.ssoDni = dni;
+    }
+    this.pendingSsoToken = token;
+    this.showSsoModal.set(true);
   }
 }
