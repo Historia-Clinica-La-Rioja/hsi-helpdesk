@@ -1,6 +1,6 @@
 import { Injectable, inject, signal, computed } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
-import { Observable, map, tap, of } from 'rxjs';
+import { Observable, finalize, map, tap } from 'rxjs';
 import { AuthService } from './auth.service';
 
 export interface TicketMessage {
@@ -66,6 +66,11 @@ export interface PriorityOption {
   name: string;
 }
 
+export interface CreateTicketResponse {
+  message: string;
+  ticket: Ticket;
+}
+
 const ACTIVE_STATUSES = new Set<Ticket['status']>([
   'abierto',
   'en_progreso',
@@ -82,6 +87,7 @@ export class TicketService {
   private readonly apiUrl = '/api';
 
   private readonly allTickets = signal<Ticket[]>([]);
+  private isFetchingTickets = false;
 
   toastMessage = signal<string | null>(null);
   toastTicketId = signal<string | null>(null);
@@ -101,9 +107,19 @@ export class TicketService {
       return;
     }
 
+    if (this.isFetchingTickets) {
+      return;
+    }
+
+    this.isFetchingTickets = true;
     this.http
       .get<any[]>(`${this.apiUrl}/tickets`)
-      .pipe(map(res => (res || []).map(raw => this.normalizeTicket(raw))))
+      .pipe(
+        map(res => (res || []).map(raw => this.normalizeTicket(raw))),
+        finalize(() => {
+          this.isFetchingTickets = false;
+        })
+      )
       .subscribe({
         next: parsed => {
           this.allTickets.set(parsed);
@@ -111,13 +127,16 @@ export class TicketService {
         },
         error: err => {
           console.error('Error loading tickets from backend:', err);
-          this.allTickets.set([]);
-          this.ticketsLoaded.set(true);
+          if (!this.ticketsLoaded()) {
+            this.allTickets.set([]);
+            this.ticketsLoaded.set(true);
+          }
         }
       });
   }
 
   clearTickets(): void {
+    this.isFetchingTickets = false;
     this.allTickets.set([]);
     this.ticketsLoaded.set(false);
   }
@@ -137,7 +156,7 @@ export class TicketService {
     description: string,
     tags: string[],
     attachments: string[]
-  ): Observable<any> {
+  ): Observable<CreateTicketResponse> {
     return this.http
       .post<any>(`${this.apiUrl}/tickets`, {
         title,
@@ -148,10 +167,15 @@ export class TicketService {
         attachments
       })
       .pipe(
+        map(res => ({
+          message: res.message,
+          ticket: this.normalizeTicket(res.ticket)
+        })),
         tap(res => {
-          if (res?.ticket) {
-            const newTicket = this.normalizeTicket(res.ticket);
-            this.allTickets.update(list => [newTicket, ...list]);
+          if (res.ticket?.id) {
+            this.allTickets.update(list =>
+              list.some(t => t.id === res.ticket.id) ? list : [res.ticket, ...list]
+            );
           }
         })
       );
@@ -263,10 +287,6 @@ export class TicketService {
     return this.http.get<PriorityOption[]>(`${this.apiUrl}/priorities`);
   }
 
-  deleteTicket(_id: string): Observable<{ success: boolean }> {
-    return of({ success: true });
-  }
-
   // --- Helpers internos ---
 
   private replaceTicketInState(updatedTicket: Ticket): void {
@@ -276,15 +296,16 @@ export class TicketService {
   }
 
   private normalizeTicket(raw: any): Ticket {
+    const createdAt = this.parseDate(raw.created_at) ?? new Date();
     return {
       ...raw,
       tags: raw.tags || [],
       attachments: raw.attachments || [],
-      created_at: new Date(raw.created_at),
-      updated_at: new Date(raw.updated_at),
-      closed_at: raw.closed_at ? new Date(raw.closed_at) : undefined,
-      resolved_at: raw.resolved_at ? new Date(raw.resolved_at) : undefined,
-      reopened_at: raw.reopened_at ? new Date(raw.reopened_at) : undefined,
+      created_at: createdAt,
+      updated_at: this.parseDate(raw.updated_at) ?? createdAt,
+      closed_at: this.parseDate(raw.closed_at),
+      resolved_at: this.parseDate(raw.resolved_at),
+      reopened_at: this.parseDate(raw.reopened_at),
       messages: Array.isArray(raw.messages)
         ? raw.messages.map((m: any) => this.normalizeMessage(m))
         : []
@@ -297,7 +318,13 @@ export class TicketService {
       sender_id: raw.sender_id,
       role: raw.role,
       content: raw.content,
-      created_at: new Date(raw.created_at)
+      created_at: this.parseDate(raw.created_at) ?? new Date()
     };
+  }
+
+  private parseDate(value: unknown): Date | undefined {
+    if (!value) return undefined;
+    const date = value instanceof Date ? value : new Date(value as string | number);
+    return Number.isNaN(date.getTime()) ? undefined : date;
   }
 }

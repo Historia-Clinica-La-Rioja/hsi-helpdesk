@@ -93,6 +93,8 @@ func setupRouter(h appHandlers) *gin.Engine {
 	router := gin.Default()
 	router.Use(middleware.CORS())
 
+	supportOnly := middleware.RequireRoles("agent", "owner", "admin")
+
 	api := router.Group("/api")
 	{
 		api.GET("/ping", func(c *gin.Context) {
@@ -120,8 +122,8 @@ func setupRouter(h appHandlers) *gin.Engine {
 			protected.GET("/tags", h.ticket.GetTags)
 
 			protected.GET("/faqs", h.faq.GetFaqs)
-			protected.POST("/faqs", h.faq.CreateFaq)
-			protected.PUT("/faqs/:id", h.faq.UpdateFaq)
+			protected.POST("/faqs", supportOnly, h.faq.CreateFaq)
+			protected.PUT("/faqs/:id", supportOnly, h.faq.UpdateFaq)
 
 			protected.POST("/chatbot/ask", h.chatbot.HandleAsk)
 
@@ -131,9 +133,9 @@ func setupRouter(h appHandlers) *gin.Engine {
 				tickets.GET("", h.ticket.GetTickets)
 				tickets.GET("/:id", h.ticket.GetTicket)
 				tickets.PUT("/:id", h.ticket.UpdateTicket)
-				tickets.PUT("/:id/status", h.ticket.UpdateTicketStatus)
-				tickets.PUT("/:id/assign", h.ticket.AssignTicket)
-				tickets.PUT("/:id/priority", h.ticket.ChangeTicketPriority)
+				tickets.PUT("/:id/status", supportOnly, h.ticket.UpdateTicketStatus)
+				tickets.PUT("/:id/assign", supportOnly, h.ticket.AssignTicket)
+				tickets.PUT("/:id/priority", supportOnly, h.ticket.ChangeTicketPriority)
 				tickets.POST("/:id/messages", h.ticket.AddMessage)
 				tickets.POST("/:id/close/confirm", h.ticket.ConfirmClose)
 				tickets.POST("/:id/close/reject", h.ticket.RejectClose)

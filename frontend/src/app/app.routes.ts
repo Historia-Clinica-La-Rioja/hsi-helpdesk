@@ -1,40 +1,50 @@
-import { Routes } from '@angular/router';
 import { inject } from '@angular/core';
-import { Router } from '@angular/router';
+import { CanActivateFn, Router, Routes } from '@angular/router';
 import { AuthService } from '../core/services/auth.service';
 
-const authGuard = () => {
+const SUPPORT_ROLES = new Set(['agent', 'owner', 'admin']);
+
+const authGuard: CanActivateFn = () => {
   const auth = inject(AuthService);
   const router = inject(Router);
-  if (auth.isLoggedIn()) {
-    return true;
-  }
-  router.navigate(['/login/user']);
-  return false;
+  return auth.isLoggedIn() ? true : router.createUrlTree([auth.getLoginRoute()]);
 };
 
-const loginGuard = () => {
+const loginGuard: CanActivateFn = route => {
   const auth = inject(AuthService);
   const router = inject(Router);
-  if (auth.isLoggedIn()) {
-    router.navigate(['/home']);
-    return false;
+  if (route.queryParamMap.has('token')) {
+    return true;
   }
-  return true;
+  return auth.isLoggedIn() ? router.createUrlTree(['/home/tickets']) : true;
+};
+
+const supportRoleGuard: CanActivateFn = () => {
+  const auth = inject(AuthService);
+  const router = inject(Router);
+  const role = (auth.currentUser()?.role || '').toLowerCase();
+  return SUPPORT_ROLES.has(role) ? true : router.createUrlTree(['/home/tickets']);
+};
+
+const userRoleGuard: CanActivateFn = () => {
+  const auth = inject(AuthService);
+  const router = inject(Router);
+  const role = (auth.currentUser()?.role || '').toLowerCase();
+  return role === 'user' ? true : router.createUrlTree(['/home/tickets']);
 };
 
 export const routes: Routes = [
-  // 1. Ruta para usuarios HSI
   {
     path: 'login/user',
     canActivate: [loginGuard],
-    loadComponent: () => import('../features/auth/user/login-user.component').then(m => m.LoginUserComponent)
+    loadComponent: () =>
+      import('../features/auth/user/login-user.component').then(m => m.LoginUserComponent)
   },
-  // 2. Ruta oculta para Administradores
   {
     path: 'login/admin',
     canActivate: [loginGuard],
-    loadComponent: () => import('../features/auth/admin/login-admin.component').then(m => m.LoginAdminComponent)
+    loadComponent: () =>
+      import('../features/auth/admin/login-admin.component').then(m => m.LoginAdminComponent)
   },
   {
     path: 'login',
@@ -43,7 +53,8 @@ export const routes: Routes = [
   },
   {
     path: 'sso-redirect',
-    loadComponent: () => import('../features/auth/sso-redirect/sso-redirect').then(m => m.SsoRedirectComponent)
+    loadComponent: () =>
+      import('../features/auth/sso-redirect/sso-redirect').then(m => m.SsoRedirectComponent)
   },
   {
     path: 'home',
@@ -52,19 +63,32 @@ export const routes: Routes = [
     children: [
       {
         path: 'about',
-        loadComponent: () => import('../features/home/components/about/about.component').then(m => m.AboutComponent)
+        canActivate: [userRoleGuard],
+        loadComponent: () =>
+          import('../features/home/components/about/about.component').then(m => m.AboutComponent)
       },
       {
         path: 'tickets',
-        loadComponent: () => import('../features/home/components/tickets-tab/tickets-tab.component').then(m => m.TicketsTabComponent)
+        loadComponent: () =>
+          import('../features/home/components/tickets-tab/tickets-tab.component').then(
+            m => m.TicketsTabComponent
+          )
       },
       {
         path: 'training',
-        loadComponent: () => import('../features/home/components/training/training.component').then(m => m.TrainingComponent)
+        canActivate: [userRoleGuard],
+        loadComponent: () =>
+          import('../features/home/components/training/training.component').then(
+            m => m.TrainingComponent
+          )
       },
       {
         path: 'knowledge-base',
-        loadComponent: () => import('../features/home/components/knowledge-base/knowledge-base.component').then(m => m.KnowledgeBaseComponent)
+        canActivate: [supportRoleGuard],
+        loadComponent: () =>
+          import('../features/home/components/knowledge-base/knowledge-base.component').then(
+            m => m.KnowledgeBaseComponent
+          )
       },
       {
         path: '',

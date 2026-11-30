@@ -1,7 +1,7 @@
 import { Injectable, inject, signal } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { Router } from '@angular/router';
-import { Observable, tap, catchError, throwError } from 'rxjs';
+import { Observable, tap, catchError, throwError, of } from 'rxjs';
 
 export interface UserProfile {
   id: string;
@@ -13,21 +13,29 @@ export interface UserProfile {
   dni?: string;
 }
 
+export interface AuthLoginData {
+  token?: string;
+  first_name?: string;
+  last_name?: string;
+  username?: string;
+  dni?: string;
+}
+
+export interface AuthApiResponse {
+  status: 'success' | 'requires_registration' | 'error';
+  data?: AuthLoginData;
+  message?: string;
+}
+
 interface JwtPayload {
   user_id?: string;
   role?: string;
   exp?: number;
 }
 
-interface AuthLoginData {
-  token: string;
-  first_name?: string;
-  last_name?: string;
-  username?: string;
-}
-
 const TOKEN_STORAGE_KEY = 'hsi_token';
 const USER_STORAGE_KEY = 'hsi_user';
+const LOGIN_ROUTE_STORAGE_KEY = 'hsi_login_route';
 
 @Injectable({
   providedIn: 'root'
@@ -36,6 +44,7 @@ export class AuthService {
   private readonly http = inject(HttpClient);
   private readonly router = inject(Router);
   private readonly apiUrl = '/api';
+  private isRedirectingLogout = false;
 
   currentUser = signal<UserProfile | null>(null);
   token = signal<string | null>(null);
@@ -46,22 +55,13 @@ export class AuthService {
 
   isLoggedIn(): boolean {
     const currentToken = this.token();
-    if (!this.isNonEmptyToken(currentToken)) {
-      return false;
-    }
-
-    if (this.isTokenExpired(currentToken)) {
-      this.clearSessionStateOnly();
-      return false;
-    }
-
-    return true;
+    return this.isNonEmptyToken(currentToken) && !this.isTokenExpired(currentToken);
   }
 
-  loginSSO(hsiToken: string): Observable<any> {
-    return this.http.post<any>(`${this.apiUrl}/auth/login/sso`, { token: hsiToken }).pipe(
+  loginSSO(hsiToken: string): Observable<AuthApiResponse> {
+    return this.http.post<AuthApiResponse>(`${this.apiUrl}/auth/login/sso`, { token: hsiToken }).pipe(
       tap(res => {
-        if (res?.status === 'success' && res?.data?.token) {
+        if (res?.status === 'success' && res.data?.token) {
           this.processSuccessfulLogin(res.data, { fallbackRole: 'user' });
         }
       }),
@@ -71,12 +71,12 @@ export class AuthService {
     );
   }
 
-  completeSSORegistration(username: string, dni: string, token: string): Observable<any> {
+  completeSSORegistration(username: string, dni: string, token: string): Observable<AuthApiResponse> {
     return this.http
-      .post<any>(`${this.apiUrl}/auth/login/sso/complete`, { username, dni, token })
+      .post<AuthApiResponse>(`${this.apiUrl}/auth/login/sso/complete`, { username, dni, token })
       .pipe(
         tap(res => {
-          if (res?.status === 'success' && res?.data?.token) {
+          if (res?.status === 'success' && res.data?.token) {
             this.processSuccessfulLogin(res.data, { fallbackRole: 'user', dni: dni.trim() });
           }
         }),
@@ -86,15 +86,15 @@ export class AuthService {
       );
   }
 
-  loginHSI(username: string, dni: string): Observable<any> {
+  loginHSI(username: string, dni: string): Observable<AuthApiResponse> {
     const trimmedUser = username.trim();
     const trimmedDni = dni.trim();
 
     return this.http
-      .post<any>(`${this.apiUrl}/auth/login/hsi`, { username: trimmedUser, dni: trimmedDni })
+      .post<AuthApiResponse>(`${this.apiUrl}/auth/login/hsi`, { username: trimmedUser, dni: trimmedDni })
       .pipe(
         tap(res => {
-          if (res?.status === 'success' && res?.data?.token) {
+          if (res?.status === 'success' && res.data?.token) {
             this.processSuccessfulLogin(res.data, {
               fallbackUsername: trimmedUser,
               fallbackFirstName: trimmedUser.split('@')[0],
@@ -115,14 +115,14 @@ export class AuthService {
       );
   }
 
-  loginAgent(username: string, password: string): Observable<any> {
+  loginAgent(username: string, password: string): Observable<AuthApiResponse> {
     const trimmedUser = username.trim();
 
     return this.http
-      .post<any>(`${this.apiUrl}/auth/login/agent`, { username: trimmedUser, password })
+      .post<AuthApiResponse>(`${this.apiUrl}/auth/login/agent`, { username: trimmedUser, password })
       .pipe(
         tap(res => {
-          if (res?.status === 'success' && res?.data?.token) {
+          if (res?.status === 'success' && res.data?.token) {
             this.processSuccessfulLogin(res.data, {
               fallbackUsername: trimmedUser,
               fallbackFirstName: trimmedUser.split('@')[0],
@@ -142,17 +142,19 @@ export class AuthService {
       );
   }
 
-  logout(): Observable<any> {
-    return this.http.post<any>(`${this.apiUrl}/auth/logout`, {}).pipe(
+  logout(): Observable<AuthApiResponse | null> {
+    return this.http.post<AuthApiResponse>(`${this.apiUrl}/auth/logout`, {}).pipe(
       tap(() => this.clearSession()),
-      catchError(err => {
+      catchError(() => {
         this.clearSession();
-        return throwError(() => err);
+        return of(null);
       })
     );
   }
 
   forceLogout(): void {
+    if (this.isRedirectingLogout) return;
+    if (!this.token() && !this.getStorageItem(TOKEN_STORAGE_KEY)) return;
     this.clearSession();
   }
 
@@ -168,12 +170,16 @@ export class AuthService {
       dni?: string;
     }
   ): void {
+    if (!data.token) return;
+
+    this.isRedirectingLogout = false;
     const userToken = data.token;
     const decoded = this.decodeToken(userToken);
 
     const firstName = data.first_name || opts.fallbackFirstName || 'Usuario';
     const lastName = data.last_name ?? opts.fallbackLastName ?? 'HSI';
     const fullName = `${firstName} ${lastName}`.trim();
+    const resolvedRole = decoded?.role || opts.fallbackRole;
 
     const userProfile: UserProfile = {
       id: decoded?.user_id || '',
@@ -181,20 +187,26 @@ export class AuthService {
       firstName,
       lastName,
       fullName,
-      role: decoded?.role || opts.fallbackRole,
+      role: resolvedRole,
       ...(opts.dni ? { dni: opts.dni } : {})
     };
 
-    sessionStorage.setItem(TOKEN_STORAGE_KEY, userToken);
-    sessionStorage.setItem(USER_STORAGE_KEY, JSON.stringify(userProfile));
+    const loginRoute =
+      opts.fallbackRole === 'agent' || this.isSupportRole(resolvedRole)
+        ? '/login/admin'
+        : '/login/user';
+
+    this.setStorageItem(TOKEN_STORAGE_KEY, userToken);
+    this.setStorageItem(USER_STORAGE_KEY, JSON.stringify(userProfile));
+    this.setStorageItem(LOGIN_ROUTE_STORAGE_KEY, loginRoute);
 
     this.token.set(userToken);
     this.currentUser.set(userProfile);
   }
 
   private restoreSession(): void {
-    const savedToken = sessionStorage.getItem(TOKEN_STORAGE_KEY);
-    const savedUser = sessionStorage.getItem(USER_STORAGE_KEY);
+    const savedToken = this.getStorageItem(TOKEN_STORAGE_KEY);
+    const savedUser = this.getStorageItem(USER_STORAGE_KEY);
 
     const hasValidUser =
       !!savedUser && savedUser !== 'null' && savedUser !== 'undefined' && savedUser.trim() !== '';
@@ -205,7 +217,7 @@ export class AuthService {
     }
 
     try {
-      const userObj: UserProfile = JSON.parse(savedUser);
+      const userObj = JSON.parse(savedUser) as UserProfile;
       if (!userObj.id) {
         const decoded = this.decodeToken(savedToken);
         if (decoded?.user_id) {
@@ -227,7 +239,9 @@ export class AuthService {
       while (payload.length % 4) {
         payload += '=';
       }
-      return JSON.parse(atob(payload)) as JwtPayload;
+      const bytes = Uint8Array.from(atob(payload), c => c.charCodeAt(0));
+      const jsonStr = new TextDecoder().decode(bytes);
+      return JSON.parse(jsonStr) as JwtPayload;
     } catch {
       return null;
     }
@@ -249,13 +263,13 @@ export class AuthService {
     return normalized === 'agent' || normalized === 'owner' || normalized === 'admin';
   }
 
-  private getLoginRoute(): string {
+  getLoginRoute(): string {
     const currentRole = this.currentUser()?.role;
     if (this.isSupportRole(currentRole)) {
       return '/login/admin';
     }
 
-    const storedUser = sessionStorage.getItem(USER_STORAGE_KEY);
+    const storedUser = this.getStorageItem(USER_STORAGE_KEY);
     if (storedUser) {
       try {
         const parsed = JSON.parse(storedUser) as Partial<UserProfile>;
@@ -263,23 +277,59 @@ export class AuthService {
           return '/login/admin';
         }
       } catch {
-        // Ignorar JSON corrupto y usar ruta por defecto
+        // Ignorar JSON corrupto
       }
+    }
+
+    const savedPortal = this.getStorageItem(LOGIN_ROUTE_STORAGE_KEY);
+    if (savedPortal === '/login/admin' || savedPortal === '/login/user') {
+      return savedPortal;
     }
 
     return '/login/user';
   }
 
   private clearSessionStateOnly(): void {
-    sessionStorage.removeItem(TOKEN_STORAGE_KEY);
-    sessionStorage.removeItem(USER_STORAGE_KEY);
+    this.removeStorageItem(TOKEN_STORAGE_KEY);
+    this.removeStorageItem(USER_STORAGE_KEY);
     this.token.set(null);
     this.currentUser.set(null);
   }
 
   private clearSession(): void {
     const targetRoute = this.getLoginRoute();
+    this.isRedirectingLogout = true;
     this.clearSessionStateOnly();
-    this.router.navigate([targetRoute]);
+    this.router.navigate([targetRoute]).finally(() => {
+      this.isRedirectingLogout = false;
+    });
+  }
+
+  private getStorageItem(key: string): string | null {
+    try {
+      return typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(key) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private setStorageItem(key: string, value: string): void {
+    try {
+      if (typeof sessionStorage !== 'undefined') {
+        sessionStorage.setItem(key, value);
+      }
+    } catch {
+      // Ignorar errores de cuota o modo privado
+    }
+  }
+
+  private removeStorageItem(key: string): void {
+    try {
+      if (typeof sessionStorage !== 'undefined') {
+        sessionStorage.removeItem(key);
+      }
+    } catch {
+      // Ignorar errores de almacenamiento
+    }
   }
 }
