@@ -4979,7 +4979,7 @@ export class TicketsTabComponent implements OnInit {
             } else if (prevState.assigned_to !== t.assigned_to) {
               const oldAgent = prevState.assigned_to ? this.getAgentName(prevState.assigned_to) : 'Ninguno';
               const newAgent = t.assigned_to ? this.getAgentName(t.assigned_to) : 'Ninguno';
-              toastMsg = `El ticket "${t.title}" fue asignado a "${newAgent}" (antes: "${oldAgent}").`;
+              toastMsg = `El ticket "${t.title}" fue asignado a "${newAgent}".`;
               toastId = t.id;
               toastType = 'agente';
               hasNewNotification = true;
@@ -4993,11 +4993,11 @@ export class TicketsTabComponent implements OnInit {
                   'reabierto': 'Reabierto'
                 };
                 const friendlyStatus = statusMap[t.status] || t.status;
-                
+
                 if (t.status === 'resuelto' && prevState.status !== 'resuelto') {
                   toastMsg = `El ticket "${t.title}" ha sido resuelto.`;
                 } else if (t.close_requested && !prevState.close_requested) {
-                  toastMsg = `Solicitud de ticket resuelto: El agente propuso resolver el ticket "${t.title}".`;
+                  toastMsg = `Solicitud para resolver el ticket: "${t.title}".`;
                 } else if (!t.close_requested && prevState.close_requested && t.status !== 'resuelto') {
                   toastMsg = `La propuesta de resolución para el ticket "${t.title}" fue rechazada.`;
                 } else {
