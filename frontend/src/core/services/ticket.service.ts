@@ -1,6 +1,6 @@
 import { Injectable, inject, signal, computed } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
-import { Observable, tap, catchError, throwError, of } from 'rxjs';
+import { Observable, finalize, map, tap } from 'rxjs';
 import { AuthService } from './auth.service';
 
 export interface TicketMessage {
@@ -38,378 +38,293 @@ export interface Ticket {
   agent_name?: string;
 }
 
+export interface AgentSummary {
+  id: string;
+  username: string;
+  role: string;
+  is_active: boolean;
+  first_name: string;
+  last_name: string;
+  specialization: string;
+  active_chats: number;
+}
+
+export interface TagOption {
+  id: string;
+  name: string;
+}
+
+export interface InstitutionOption {
+  id: string;
+  hsi_id?: number;
+  name: string;
+  email: string;
+}
+
+export interface PriorityOption {
+  id: string;
+  name: string;
+}
+
+export interface CreateTicketResponse {
+  message: string;
+  ticket: Ticket;
+}
+
+const ACTIVE_STATUSES = new Set<Ticket['status']>([
+  'abierto',
+  'en_progreso',
+  'reabierto',
+  'transferido'
+]);
+
 @Injectable({
   providedIn: 'root'
 })
 export class TicketService {
-  private http = inject(HttpClient);
-  private auth = inject(AuthService);
-  private apiUrl = '/api';
+  private readonly http = inject(HttpClient);
+  private readonly auth = inject(AuthService);
+  private readonly apiUrl = '/api';
 
-  private allTickets = signal<Ticket[]>([]);
+  private readonly allTickets = signal<Ticket[]>([]);
+  private isFetchingTickets = false;
 
   toastMessage = signal<string | null>(null);
   toastTicketId = signal<string | null>(null);
   toastTitle = signal<string>('Nueva respuesta');
   isChatOpen = signal<boolean>(false);
-  ticketsLoaded = signal(false);
+  ticketsLoaded = signal<boolean>(false);
 
   tickets = computed(() => this.allTickets());
   hasTickets = computed(() => this.allTickets().length > 0);
-  activeCount = computed(() => this.allTickets().filter(t =>
-    t.status === 'abierto' ||
-    t.status === 'en_progreso' ||
-    t.status === 'reabierto' ||
-    t.status === 'transferido'
-  ).length);
+  activeCount = computed(
+    () => this.allTickets().filter(t => ACTIVE_STATUSES.has(t.status)).length
+  );
 
-  constructor() {
-    this.auth.currentUser;
-  }
-
-  loadTicketsForUser(username: string): void {
-    const token = this.auth.token();
-    if (!token) {
-      this.allTickets.set([]);
-      this.ticketsLoaded.set(false);
+  loadTicketsForUser(_username?: string): void {
+    if (!this.auth.isLoggedIn()) {
+      this.clearTickets();
       return;
     }
 
-    this.http.get<any[]>(`${this.apiUrl}/tickets`, {
-      headers: {
-        'Authorization': `Bearer ${token}`
-      }
-    }).subscribe({
-      next: (res) => {
-        const parsed = res.map((t: any) => ({
-          ...t,
-          created_at: new Date(t.created_at),
-          updated_at: new Date(t.updated_at),
-          closed_at: t.closed_at ? new Date(t.closed_at) : undefined,
-          resolved_at: t.resolved_at ? new Date(t.resolved_at) : undefined,
-          reopened_at: t.reopened_at ? new Date(t.reopened_at) : undefined,
-          messages: t.messages ? t.messages.map((m: any) => ({
-            ...m,
-            created_at: new Date(m.created_at)
-          })) : []
-        }));
-        this.allTickets.set(parsed);
-        this.ticketsLoaded.set(true);
-      },
-      error: (err) => {
-        console.error('Error loading tickets from backend:', err);
-        this.allTickets.set([]);
-        this.ticketsLoaded.set(true);
-      }
-    });
+    if (this.isFetchingTickets) {
+      return;
+    }
+
+    this.isFetchingTickets = true;
+    this.http
+      .get<any[]>(`${this.apiUrl}/tickets`)
+      .pipe(
+        map(res => (res || []).map(raw => this.normalizeTicket(raw))),
+        finalize(() => {
+          this.isFetchingTickets = false;
+        })
+      )
+      .subscribe({
+        next: parsed => {
+          this.allTickets.set(parsed);
+          this.ticketsLoaded.set(true);
+        },
+        error: err => {
+          console.error('Error loading tickets from backend:', err);
+          if (!this.ticketsLoaded()) {
+            this.allTickets.set([]);
+            this.ticketsLoaded.set(true);
+          }
+        }
+      });
   }
 
   clearTickets(): void {
+    this.isFetchingTickets = false;
     this.allTickets.set([]);
     this.ticketsLoaded.set(false);
   }
 
   getTicketDetails(id: string): Observable<Ticket> {
-    const token = this.auth.token();
-    return this.http.get<any>(`${this.apiUrl}/tickets/${id}`, {
-      headers: {
-        'Authorization': `Bearer ${token}`
-      }
-    }).pipe(
-      tap(t => {
-        const parsed: Ticket = {
-          ...t,
-          created_at: new Date(t.created_at),
-          updated_at: new Date(t.updated_at),
-          closed_at: t.closed_at ? new Date(t.closed_at) : undefined,
-          resolved_at: t.resolved_at ? new Date(t.resolved_at) : undefined,
-          reopened_at: t.reopened_at ? new Date(t.reopened_at) : undefined,
-          messages: t.messages ? t.messages.map((m: any) => ({
-            ...m,
-            created_at: new Date(m.created_at)
-          })) : []
-        };
-        const updated = this.allTickets().map(x => x.id === id ? parsed : x);
-        this.allTickets.set(updated);
-      })
+    return this.http.get<any>(`${this.apiUrl}/tickets/${id}`).pipe(
+      map(raw => this.normalizeTicket(raw)),
+      tap(parsed => this.replaceTicketInState(parsed))
     );
   }
 
   createTicket(
-    email: string,
+    _email: string,
     institution: string,
     priority: string,
     title: string,
     description: string,
     tags: string[],
     attachments: string[]
-  ): Observable<any> {
-    const token = this.auth.token();
-
-    return this.http.post<any>(`${this.apiUrl}/tickets`, {
-      title,
-      description,
-      institution,
-      priority,
-      tags,
-      attachments
-    }, {
-      headers: {
-        'Authorization': `Bearer ${token}`
-      }
-    }).pipe(
-      tap(res => {
-        const t = res.ticket;
-        const newTicket: Ticket = {
-          id: t.id,
-          title: t.title,
-          description: t.description,
-          user_id: t.user_id,
-          institution: t.institution,
-          priority: t.priority,
-          status: t.status,
-          tags: t.tags || [],
-          attachments: t.attachments || [],
-          created_at: new Date(t.created_at),
-          updated_at: new Date(t.updated_at),
-          messages: []
-        };
-
-        const updated = [newTicket, ...this.allTickets()];
-        this.allTickets.set(updated);
+  ): Observable<CreateTicketResponse> {
+    return this.http
+      .post<any>(`${this.apiUrl}/tickets`, {
+        title,
+        description,
+        institution,
+        priority,
+        tags,
+        attachments
       })
-    );
-  }
-
-  updateTicket(id: string, description: string, priority: string, isUserEdit: boolean = false): Observable<any> {
-    const token = this.auth.token();
-
-    return this.http.put<any>(`${this.apiUrl}/tickets/${id}`, {
-      description,
-      priority
-    }, {
-      headers: {
-        'Authorization': `Bearer ${token}`
-      }
-    }).pipe(
-      tap(res => {
-        const updated = this.allTickets().map(t => {
-          if (t.id === id) {
-            return {
-              ...t,
-              description: res.description || description,
-              priority: res.priority || priority,
-              editCount: res.editCount ?? ((t.editCount || 0) + (isUserEdit ? 1 : 0)),
-              updated_at: res.updated_at ? new Date(res.updated_at) : new Date()
-            };
+      .pipe(
+        map(res => ({
+          message: res.message,
+          ticket: this.normalizeTicket(res.ticket)
+        })),
+        tap(res => {
+          if (res.ticket?.id) {
+            this.allTickets.update(list =>
+              list.some(t => t.id === res.ticket.id) ? list : [res.ticket, ...list]
+            );
           }
-          return t;
-        });
-        this.allTickets.set(updated);
-      })
+        })
+      );
+  }
+
+  updateTicket(
+    id: string,
+    description: string,
+    priority: string,
+    isUserEdit: boolean = false
+  ): Observable<Ticket> {
+    return this.http
+      .put<any>(`${this.apiUrl}/tickets/${id}`, { description, priority })
+      .pipe(
+        map(raw => this.normalizeTicket(raw)),
+        tap(parsed => {
+          this.allTickets.update(list =>
+            list.map(t =>
+              t.id === id
+                ? {
+                    ...t,
+                    ...parsed,
+                    description: parsed.description || description,
+                    priority: parsed.priority || priority,
+                    editCount: parsed.editCount ?? (t.editCount || 0) + (isUserEdit ? 1 : 0)
+                  }
+                : t
+            )
+          );
+        })
+      );
+  }
+
+  addComment(ticketId: string, text: string): Observable<TicketMessage> {
+    return this.http
+      .post<any>(`${this.apiUrl}/tickets/${ticketId}/messages`, { content: text })
+      .pipe(
+        map(raw => this.normalizeMessage(raw)),
+        tap(newMsg => {
+          this.allTickets.update(list =>
+            list.map(t =>
+              t.id === ticketId
+                ? { ...t, messages: [...(t.messages || []), newMsg] }
+                : t
+            )
+          );
+        })
+      );
+  }
+
+  updateTicketStatus(id: string, status: string): Observable<Ticket> {
+    return this.http.put<any>(`${this.apiUrl}/tickets/${id}/status`, { status }).pipe(
+      map(raw => this.normalizeTicket(raw)),
+      tap(parsed => this.replaceTicketInState(parsed))
     );
   }
 
-  addComment(ticketId: string, text: string): Observable<any> {
-    const token = this.auth.token();
-
-    return this.http.post<any>(`${this.apiUrl}/tickets/${ticketId}/messages`, {
-      content: text
-    }, {
-      headers: {
-        'Authorization': `Bearer ${token}`
-      }
-    }).pipe(
-      tap(res => {
-        const newMsg: TicketMessage = {
-          id: res.id,
-          sender_id: res.sender_id,
-          role: res.role,
-          content: res.content,
-          created_at: new Date(res.created_at)
-        };
-
-        const updated = this.allTickets().map(t => {
-          if (t.id === ticketId) {
-            return {
-              ...t,
-              messages: [...(t.messages || []), newMsg]
-            };
-          }
-          return t;
-        });
-        this.allTickets.set(updated);
-      })
+  confirmClose(id: string): Observable<Ticket> {
+    return this.http.post<any>(`${this.apiUrl}/tickets/${id}/close/confirm`, {}).pipe(
+      map(raw => this.normalizeTicket(raw)),
+      tap(parsed => this.replaceTicketInState(parsed))
     );
   }
 
-  updateTicketStatus(id: string, status: string): Observable<any> {
-    const token = this.auth.token();
-    return this.http.put<any>(`${this.apiUrl}/tickets/${id}/status`, {
-      status: status
-    }, {
-      headers: {
-        'Authorization': `Bearer ${token}`
-      }
-    }).pipe(
-      tap(res => {
-        const updated = this.allTickets().map(t => {
-          if (t.id === id) {
-            return {
-              ...t,
-              status: res.status,
-              updated_at: new Date(res.updated_at),
-              closed_at: res.closed_at ? new Date(res.closed_at) : undefined,
-              resolved_at: res.resolved_at ? new Date(res.resolved_at) : undefined,
-              reopened_at: res.reopened_at ? new Date(res.reopened_at) : undefined,
-              close_requested: res.close_requested,
-              close_requested_by: res.close_requested_by,
-              resolved_by: res.resolved_by
-            };
-          }
-          return t;
-        });
-        this.allTickets.set(updated);
-      })
+  rejectClose(id: string): Observable<Ticket> {
+    return this.http.post<any>(`${this.apiUrl}/tickets/${id}/close/reject`, {}).pipe(
+      map(raw => this.normalizeTicket(raw)),
+      tap(parsed => this.replaceTicketInState(parsed))
     );
   }
 
-  confirmClose(id: string): Observable<any> {
-    const token = this.auth.token();
-    return this.http.post<any>(`${this.apiUrl}/tickets/${id}/close/confirm`, {}, {
-      headers: {
-        'Authorization': `Bearer ${token}`
-      }
-    }).pipe(
-      tap(res => {
-        const updated = this.allTickets().map(t => {
-          if (t.id === id) {
-            return {
-              ...t,
-              status: res.status,
-              updated_at: new Date(res.updated_at),
-              closed_at: res.closed_at ? new Date(res.closed_at) : undefined,
-              resolved_at: res.resolved_at ? new Date(res.resolved_at) : undefined,
-              reopened_at: res.reopened_at ? new Date(res.reopened_at) : undefined,
-              close_requested: res.close_requested,
-              close_requested_by: res.close_requested_by,
-              resolved_by: res.resolved_by
-            };
-          }
-          return t;
-        });
-        this.allTickets.set(updated);
-      })
+  changePriority(id: string, priority: string): Observable<Ticket> {
+    return this.http.put<any>(`${this.apiUrl}/tickets/${id}/priority`, { priority }).pipe(
+      map(raw => this.normalizeTicket(raw)),
+      tap(parsed => this.replaceTicketInState(parsed))
     );
   }
 
-  rejectClose(id: string): Observable<any> {
-    const token = this.auth.token();
-    return this.http.post<any>(`${this.apiUrl}/tickets/${id}/close/reject`, {}, {
-      headers: {
-        'Authorization': `Bearer ${token}`
-      }
-    }).pipe(
-      tap(res => {
-        const updated = this.allTickets().map(t => {
-          if (t.id === id) {
-            return {
-              ...t,
-              status: res.status,
-              updated_at: new Date(res.updated_at),
-              closed_at: res.closed_at ? new Date(res.closed_at) : undefined,
-              resolved_at: res.resolved_at ? new Date(res.resolved_at) : undefined,
-              reopened_at: res.reopened_at ? new Date(res.reopened_at) : undefined,
-              close_requested: res.close_requested,
-              close_requested_by: res.close_requested_by
-            };
-          }
-          return t;
-        });
-        this.allTickets.set(updated);
+  assignTicket(id: string, agentId: string, reason?: string): Observable<Ticket> {
+    return this.http
+      .put<any>(`${this.apiUrl}/tickets/${id}/assign`, {
+        assigned_to: agentId,
+        reason: reason || ''
       })
+      .pipe(
+        map(raw => this.normalizeTicket(raw)),
+        tap(parsed => {
+          this.replaceTicketInState({
+            ...parsed,
+            assigned_to: parsed.assigned_to || agentId
+          });
+        })
+      );
+  }
+
+  getAgents(): Observable<AgentSummary[]> {
+    return this.http.get<AgentSummary[]>(`${this.apiUrl}/agents`);
+  }
+
+  getTags(): Observable<TagOption[]> {
+    return this.http.get<TagOption[]>(`${this.apiUrl}/tags`);
+  }
+
+  getInstitutions(): Observable<InstitutionOption[]> {
+    return this.http.get<InstitutionOption[]>(`${this.apiUrl}/institutions`);
+  }
+
+  getPriorities(): Observable<PriorityOption[]> {
+    return this.http.get<PriorityOption[]>(`${this.apiUrl}/priorities`);
+  }
+
+  // --- Helpers internos ---
+
+  private replaceTicketInState(updatedTicket: Ticket): void {
+    this.allTickets.update(list =>
+      list.map(t => (t.id === updatedTicket.id ? { ...t, ...updatedTicket } : t))
     );
   }
 
-  changePriority(id: string, priority: string): Observable<any> {
-    const token = this.auth.token();
-    return this.http.put<any>(`${this.apiUrl}/tickets/${id}/priority`, {
-      priority: priority
-    }, {
-      headers: {
-        'Authorization': `Bearer ${token}`
-      }
-    }).pipe(
-      tap(res => {
-        const updated = this.allTickets().map(t => {
-          if (t.id === id) {
-            return {
-              ...t,
-              priority: res.priority,
-              assigned_to: res.assigned_to,
-              status: res.status,
-              updated_at: new Date(res.updated_at),
-              closed_at: res.closed_at ? new Date(res.closed_at) : undefined,
-              resolved_at: res.resolved_at ? new Date(res.resolved_at) : undefined,
-              reopened_at: res.reopened_at ? new Date(res.reopened_at) : undefined
-            };
-          }
-          return t;
-        });
-        this.allTickets.set(updated);
-      })
-    );
+  private normalizeTicket(raw: any): Ticket {
+    const createdAt = this.parseDate(raw.created_at) ?? new Date();
+    return {
+      ...raw,
+      tags: raw.tags || [],
+      attachments: raw.attachments || [],
+      created_at: createdAt,
+      updated_at: this.parseDate(raw.updated_at) ?? createdAt,
+      closed_at: this.parseDate(raw.closed_at),
+      resolved_at: this.parseDate(raw.resolved_at),
+      reopened_at: this.parseDate(raw.reopened_at),
+      messages: Array.isArray(raw.messages)
+        ? raw.messages.map((m: any) => this.normalizeMessage(m))
+        : []
+    };
   }
 
-  assignTicket(id: string, agentId: string, reason?: string): Observable<any> {
-    const token = this.auth.token();
-    return this.http.put<any>(`${this.apiUrl}/tickets/${id}/assign`, {
-      assigned_to: agentId,
-      reason: reason || ''
-    }, {
-      headers: {
-        'Authorization': `Bearer ${token}`
-      }
-    }).pipe(
-      tap(res => {
-        const updated = this.allTickets().map(t => {
-          if (t.id === id) {
-            return {
-              ...t,
-              status: res.status,
-              assigned_to: res.assigned_to || agentId,
-              updated_at: new Date(res.updated_at),
-              closed_at: res.closed_at ? new Date(res.closed_at) : undefined,
-              resolved_at: res.resolved_at ? new Date(res.resolved_at) : undefined,
-              reopened_at: res.reopened_at ? new Date(res.reopened_at) : undefined
-            };
-          }
-          return t;
-        });
-        this.allTickets.set(updated);
-      })
-    );
+  private normalizeMessage(raw: any): TicketMessage {
+    return {
+      id: raw.id,
+      sender_id: raw.sender_id,
+      role: raw.role,
+      content: raw.content,
+      created_at: this.parseDate(raw.created_at) ?? new Date()
+    };
   }
 
-  getAgents(): Observable<any[]> {
-    const token = this.auth.token();
-    return this.http.get<any[]>(`${this.apiUrl}/agents`, {
-      headers: {
-        'Authorization': `Bearer ${token}`
-      }
-    });
-  }
-
-  getTags(): Observable<any[]> {
-    const token = this.auth.token();
-    return this.http.get<any[]>(`${this.apiUrl}/tags`, {
-      headers: {
-        'Authorization': `Bearer ${token}`
-      }
-    });
-  }
-
-  deleteTicket(id: string): Observable<any> {
-    return of({ success: true });
+  private parseDate(value: unknown): Date | undefined {
+    if (!value) return undefined;
+    const date = value instanceof Date ? value : new Date(value as string | number);
+    return Number.isNaN(date.getTime()) ? undefined : date;
   }
 }

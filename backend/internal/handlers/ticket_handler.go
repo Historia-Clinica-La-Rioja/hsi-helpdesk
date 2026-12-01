@@ -19,34 +19,41 @@ func NewTicketHandler(ticketService services.TicketService) *TicketHandler {
 	}
 }
 
-// CreateTicketRequest represents the creation schema sent by the frontend
 type CreateTicketRequest struct {
 	Title       string   `json:"title" binding:"required"`
 	Description string   `json:"description" binding:"required"`
 	Institution string   `json:"institution" binding:"required"`
-	Priority    string   `json:"priority"` // Optional, default is "Media"
+	Priority    string   `json:"priority"`
 	Tags        []string `json:"tags"`
 	Attachments []string `json:"attachments"`
 }
 
+type UpdateTicketRequest struct {
+	Description string `json:"description" binding:"required"`
+	Priority    string `json:"priority" binding:"required"`
+}
+
+type AddMessageRequest struct {
+	Content string `json:"content" binding:"required"`
+}
+
+type UpdateTicketStatusRequest struct {
+	Status string `json:"status" binding:"required"`
+}
+
+type AssignTicketRequest struct {
+	AssignedTo string `json:"assigned_to" binding:"required"`
+	Reason     string `json:"reason"`
+}
+
+type ChangeTicketPriorityRequest struct {
+	Priority string `json:"priority" binding:"required"`
+}
+
 // POST /api/tickets
 func (h *TicketHandler) CreateTicket(c *gin.Context) {
-	// Extract user_id from token context
-	userIDVal, exists := c.Get("user_id")
-	if !exists {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "Usuario no autenticado"})
-		return
-	}
-
-	userIDStr, ok := userIDVal.(string)
+	userObjID, _, ok := extractAuthUser(c)
 	if !ok {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "Token corrupto"})
-		return
-	}
-
-	userObjID, err := primitive.ObjectIDFromHex(userIDStr)
-	if err != nil {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "ID de usuario inválido"})
 		return
 	}
 
@@ -84,29 +91,8 @@ func (h *TicketHandler) CreateTicket(c *gin.Context) {
 
 // GET /api/tickets
 func (h *TicketHandler) GetTickets(c *gin.Context) {
-	userIDVal, exists := c.Get("user_id")
-	if !exists {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "Usuario no autenticado"})
-		return
-	}
-
-	roleVal, roleExists := c.Get("user_role")
-	role := "user"
-	if roleExists {
-		if r, ok := roleVal.(string); ok {
-			role = r
-		}
-	}
-
-	userIDStr, ok := userIDVal.(string)
+	userObjID, role, ok := extractAuthUser(c)
 	if !ok {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "Token corrupto"})
-		return
-	}
-
-	userObjID, err := primitive.ObjectIDFromHex(userIDStr)
-	if err != nil {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "ID de usuario inválido"})
 		return
 	}
 
@@ -121,10 +107,8 @@ func (h *TicketHandler) GetTickets(c *gin.Context) {
 
 // GET /api/tickets/:id
 func (h *TicketHandler) GetTicket(c *gin.Context) {
-	ticketIDStr := c.Param("id")
-	ticketObjID, err := primitive.ObjectIDFromHex(ticketIDStr)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "ID de ticket inválido"})
+	ticketObjID, ok := parseObjectIDParam(c, "id", "ID de ticket inválido")
+	if !ok {
 		return
 	}
 
@@ -137,44 +121,14 @@ func (h *TicketHandler) GetTicket(c *gin.Context) {
 	c.JSON(http.StatusOK, ticket)
 }
 
-// UpdateTicketRequest represents the update payload sent by the frontend
-type UpdateTicketRequest struct {
-	Description string `json:"description" binding:"required"`
-	Priority    string `json:"priority" binding:"required"`
-}
-
 // PUT /api/tickets/:id
 func (h *TicketHandler) UpdateTicket(c *gin.Context) {
-	ticketIDStr := c.Param("id")
-	ticketObjID, err := primitive.ObjectIDFromHex(ticketIDStr)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "ID de ticket inválido"})
-		return
-	}
-
-	userIDVal, exists := c.Get("user_id")
-	if !exists {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "Usuario no autenticado"})
-		return
-	}
-
-	roleVal, roleExists := c.Get("user_role")
-	role := "user"
-	if roleExists {
-		if r, ok := roleVal.(string); ok {
-			role = r
-		}
-	}
-
-	userIDStr, ok := userIDVal.(string)
+	ticketObjID, ok := parseObjectIDParam(c, "id", "ID de ticket inválido")
 	if !ok {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "Token corrupto"})
 		return
 	}
-
-	userObjID, err := primitive.ObjectIDFromHex(userIDStr)
-	if err != nil {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "ID de usuario inválido"})
+	userObjID, role, ok := extractAuthUser(c)
+	if !ok {
 		return
 	}
 
@@ -184,12 +138,10 @@ func (h *TicketHandler) UpdateTicket(c *gin.Context) {
 		return
 	}
 
-	apiTicket := &models.APITicket{
+	updated, err := h.ticketService.UpdateTicket(userObjID, role, ticketObjID, &models.APITicket{
 		Description: req.Description,
 		Priority:    req.Priority,
-	}
-
-	updated, err := h.ticketService.UpdateTicket(userObjID, role, ticketObjID, apiTicket)
+	})
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
@@ -198,43 +150,14 @@ func (h *TicketHandler) UpdateTicket(c *gin.Context) {
 	c.JSON(http.StatusOK, updated)
 }
 
-// AddMessageRequest represents the comment message request schema
-type AddMessageRequest struct {
-	Content string `json:"content" binding:"required"`
-}
-
 // POST /api/tickets/:id/messages
 func (h *TicketHandler) AddMessage(c *gin.Context) {
-	ticketIDStr := c.Param("id")
-	ticketObjID, err := primitive.ObjectIDFromHex(ticketIDStr)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "ID de ticket inválido"})
-		return
-	}
-
-	userIDVal, exists := c.Get("user_id")
-	if !exists {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "Usuario no autenticado"})
-		return
-	}
-
-	roleVal, roleExists := c.Get("user_role")
-	role := "user"
-	if roleExists {
-		if r, ok := roleVal.(string); ok {
-			role = r
-		}
-	}
-
-	userIDStr, ok := userIDVal.(string)
+	ticketObjID, ok := parseObjectIDParam(c, "id", "ID de ticket inválido")
 	if !ok {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "Token corrupto"})
 		return
 	}
-
-	userObjID, err := primitive.ObjectIDFromHex(userIDStr)
-	if err != nil {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "ID de usuario inválido"})
+	userObjID, role, ok := extractAuthUser(c)
+	if !ok {
 		return
 	}
 
@@ -253,43 +176,14 @@ func (h *TicketHandler) AddMessage(c *gin.Context) {
 	c.JSON(http.StatusOK, apiMsg)
 }
 
-// UpdateTicketStatusRequest represents the status update request body
-type UpdateTicketStatusRequest struct {
-	Status string `json:"status" binding:"required"`
-}
-
 // PUT /api/tickets/:id/status
 func (h *TicketHandler) UpdateTicketStatus(c *gin.Context) {
-	ticketIDStr := c.Param("id")
-	ticketObjID, err := primitive.ObjectIDFromHex(ticketIDStr)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "ID de ticket inválido"})
-		return
-	}
-
-	userIDVal, exists := c.Get("user_id")
-	if !exists {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "Usuario no autenticado"})
-		return
-	}
-
-	roleVal, roleExists := c.Get("user_role")
-	role := "user"
-	if roleExists {
-		if r, ok := roleVal.(string); ok {
-			role = r
-		}
-	}
-
-	userIDStr, ok := userIDVal.(string)
+	ticketObjID, ok := parseObjectIDParam(c, "id", "ID de ticket inválido")
 	if !ok {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "Token corrupto"})
 		return
 	}
-
-	userObjID, err := primitive.ObjectIDFromHex(userIDStr)
-	if err != nil {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "ID de usuario inválido"})
+	userObjID, role, ok := extractAuthUser(c)
+	if !ok {
 		return
 	}
 
@@ -308,44 +202,14 @@ func (h *TicketHandler) UpdateTicketStatus(c *gin.Context) {
 	c.JSON(http.StatusOK, updated)
 }
 
-// AssignTicketRequest represents the reassignment request body
-type AssignTicketRequest struct {
-	AssignedTo string `json:"assigned_to" binding:"required"`
-	Reason     string `json:"reason"`
-}
-
 // PUT /api/tickets/:id/assign
 func (h *TicketHandler) AssignTicket(c *gin.Context) {
-	ticketIDStr := c.Param("id")
-	ticketObjID, err := primitive.ObjectIDFromHex(ticketIDStr)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "ID de ticket inválido"})
-		return
-	}
-
-	userIDVal, exists := c.Get("user_id")
-	if !exists {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "Usuario no autenticado"})
-		return
-	}
-
-	roleVal, roleExists := c.Get("user_role")
-	role := "user"
-	if roleExists {
-		if r, ok := roleVal.(string); ok {
-			role = r
-		}
-	}
-
-	userIDStr, ok := userIDVal.(string)
+	ticketObjID, ok := parseObjectIDParam(c, "id", "ID de ticket inválido")
 	if !ok {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "Token corrupto"})
 		return
 	}
-
-	userObjID, err := primitive.ObjectIDFromHex(userIDStr)
-	if err != nil {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "ID de usuario inválido"})
+	userObjID, role, ok := extractAuthUser(c)
+	if !ok {
 		return
 	}
 
@@ -388,41 +252,18 @@ func (h *TicketHandler) GetTags(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Error al obtener etiquetas: " + err.Error()})
 		return
 	}
+
 	c.JSON(http.StatusOK, tags)
 }
 
 // POST /api/tickets/:id/close/confirm
 func (h *TicketHandler) ConfirmClose(c *gin.Context) {
-	ticketIDStr := c.Param("id")
-	ticketObjID, err := primitive.ObjectIDFromHex(ticketIDStr)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "ID de ticket inválido"})
-		return
-	}
-
-	userIDVal, exists := c.Get("user_id")
-	if !exists {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "Usuario no autenticado"})
-		return
-	}
-
-	roleVal, roleExists := c.Get("user_role")
-	role := "user"
-	if roleExists {
-		if r, ok := roleVal.(string); ok {
-			role = r
-		}
-	}
-
-	userIDStr, ok := userIDVal.(string)
+	ticketObjID, ok := parseObjectIDParam(c, "id", "ID de ticket inválido")
 	if !ok {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "Token corrupto"})
 		return
 	}
-
-	userObjID, err := primitive.ObjectIDFromHex(userIDStr)
-	if err != nil {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "ID de usuario inválido"})
+	userObjID, role, ok := extractAuthUser(c)
+	if !ok {
 		return
 	}
 
@@ -437,36 +278,12 @@ func (h *TicketHandler) ConfirmClose(c *gin.Context) {
 
 // POST /api/tickets/:id/close/reject
 func (h *TicketHandler) RejectClose(c *gin.Context) {
-	ticketIDStr := c.Param("id")
-	ticketObjID, err := primitive.ObjectIDFromHex(ticketIDStr)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "ID de ticket inválido"})
-		return
-	}
-
-	userIDVal, exists := c.Get("user_id")
-	if !exists {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "Usuario no autenticado"})
-		return
-	}
-
-	roleVal, roleExists := c.Get("user_role")
-	role := "user"
-	if roleExists {
-		if r, ok := roleVal.(string); ok {
-			role = r
-		}
-	}
-
-	userIDStr, ok := userIDVal.(string)
+	ticketObjID, ok := parseObjectIDParam(c, "id", "ID de ticket inválido")
 	if !ok {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "Token corrupto"})
 		return
 	}
-
-	userObjID, err := primitive.ObjectIDFromHex(userIDStr)
-	if err != nil {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "ID de usuario inválido"})
+	userObjID, role, ok := extractAuthUser(c)
+	if !ok {
 		return
 	}
 
@@ -479,42 +296,14 @@ func (h *TicketHandler) RejectClose(c *gin.Context) {
 	c.JSON(http.StatusOK, updated)
 }
 
-type ChangeTicketPriorityRequest struct {
-	Priority string `json:"priority" binding:"required"`
-}
-
 // PUT /api/tickets/:id/priority
 func (h *TicketHandler) ChangeTicketPriority(c *gin.Context) {
-	ticketIDStr := c.Param("id")
-	ticketObjID, err := primitive.ObjectIDFromHex(ticketIDStr)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "ID de ticket inválido"})
-		return
-	}
-
-	userIDVal, exists := c.Get("user_id")
-	if !exists {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "Usuario no autenticado"})
-		return
-	}
-
-	roleVal, roleExists := c.Get("user_role")
-	role := "user"
-	if roleExists {
-		if r, ok := roleVal.(string); ok {
-			role = r
-		}
-	}
-
-	userIDStr, ok := userIDVal.(string)
+	ticketObjID, ok := parseObjectIDParam(c, "id", "ID de ticket inválido")
 	if !ok {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "Token corrupto"})
 		return
 	}
-
-	userObjID, err := primitive.ObjectIDFromHex(userIDStr)
-	if err != nil {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "ID de usuario inválido"})
+	userObjID, role, ok := extractAuthUser(c)
+	if !ok {
 		return
 	}
 
@@ -533,3 +322,42 @@ func (h *TicketHandler) ChangeTicketPriority(c *gin.Context) {
 	c.JSON(http.StatusOK, updated)
 }
 
+// --- Helpers internos ---
+
+func extractAuthUser(c *gin.Context) (primitive.ObjectID, string, bool) {
+	userIDVal, exists := c.Get("user_id")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "Usuario no autenticado"})
+		return primitive.NilObjectID, "", false
+	}
+
+	userIDStr, ok := userIDVal.(string)
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "Token corrupto"})
+		return primitive.NilObjectID, "", false
+	}
+
+	userObjID, err := primitive.ObjectIDFromHex(userIDStr)
+	if err != nil {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "ID de usuario inválido"})
+		return primitive.NilObjectID, "", false
+	}
+
+	role := "user"
+	if roleVal, roleExists := c.Get("user_role"); roleExists {
+		if r, ok := roleVal.(string); ok {
+			role = r
+		}
+	}
+
+	return userObjID, role, true
+}
+
+func parseObjectIDParam(c *gin.Context, paramName, errMsg string) (primitive.ObjectID, bool) {
+	objID, err := primitive.ObjectIDFromHex(c.Param(paramName))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": errMsg})
+		return primitive.NilObjectID, false
+	}
+	return objID, true
+}

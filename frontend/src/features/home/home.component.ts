@@ -1,42 +1,36 @@
 import { Component, inject, signal, computed, effect } from '@angular/core';
-import { CommonModule } from '@angular/common';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { RouterOutlet, Router, NavigationEnd } from '@angular/router';
+import { filter } from 'rxjs';
 import { AuthService } from '../../core/services/auth.service';
 import { TicketService } from '../../core/services/ticket.service';
-import { AboutComponent } from './components/about/about.component';
-import { TicketsTabComponent } from './components/tickets-tab/tickets-tab.component';
-import { TrainingComponent } from './components/training/training.component';
 import { ChatbotWidgetComponent } from '../chatbot/chatbot-widget.component';
-import { RouterOutlet, RouterLink, RouterLinkActive, Router, NavigationEnd } from '@angular/router'; // 👈 IMPORTANTE
 import { HsiRobotLogoComponent } from '../../shared/components/hsi-robot-logo/hsi-robot-logo.component';
 
 @Component({
   selector: 'app-home',
   standalone: true,
   imports: [
-    CommonModule,
-    AboutComponent,
-    TicketsTabComponent,
-    TrainingComponent,
     ChatbotWidgetComponent,
     HsiRobotLogoComponent,
-    RouterOutlet,
-    RouterLink,
-    RouterLinkActive
+    RouterOutlet
   ],
   template: `
     <div class="home-layout">
       <aside class="sidebar">
         <div class="sidebar-top">
-          <div class="user-avatar-circle" [attr.data-tooltip]="(currentUserRole() === 'user' ? 'Perfil de usuario' : 'Perfil de agente') + ': ' + currentUserDisplayName()">
+          <div
+            class="user-avatar-circle"
+            [attr.data-tooltip]="(isUserRole() ? 'Perfil de usuario' : 'Perfil de agente') + ': ' + currentUserDisplayName()"
+          >
             {{ currentUserInitials() }}
           </div>
         </div>
 
         <div class="sidebar-middle">
-          @if (currentUserRole() === 'user') {
-            <!-- Mis Tickets (User) -->
-            <div 
-              class="sidebar-item" 
+          @if (isUserRole()) {
+            <div
+              class="sidebar-item"
               [class.active]="isRouteActive('list')"
               [class.inactive]="!hasTickets()"
               (click)="onHistoryIconClick()"
@@ -48,20 +42,17 @@ import { HsiRobotLogoComponent } from '../../shared/components/hsi-robot-logo/hs
               }
             </div>
 
-            <!-- Crear nuevo ticket (User only) -->
-            <div 
-              class="sidebar-item" 
+            <div
+              class="sidebar-item"
               [class.active]="isRouteActive('create')"
               (click)="onCreateTicketClick()"
               title="Crear un nuevo ticket"
             >
               <span class="material-icons">add_box</span>
             </div>
-            
 
-            <!-- Capacitación (User) -->
-            <div 
-              class="sidebar-item" 
+            <div
+              class="sidebar-item"
               [class.active]="isTrainingActive()"
               (click)="onTrainingClick()"
               title="Capacitación"
@@ -69,9 +60,8 @@ import { HsiRobotLogoComponent } from '../../shared/components/hsi-robot-logo/hs
               <span class="material-icons">school</span>
             </div>
 
-            <!-- Tickets archivados (User) -->
-            <div 
-              class="sidebar-item" 
+            <div
+              class="sidebar-item"
               [class.active]="isRouteActive('archived')"
               (click)="onArchivedTicketsClick()"
               title="Tickets archivados"
@@ -79,9 +69,8 @@ import { HsiRobotLogoComponent } from '../../shared/components/hsi-robot-logo/hs
               <span class="material-icons">archive</span>
             </div>
           } @else {
-            <!-- Tickets List (Agent) -->
-            <div 
-              class="sidebar-item" 
+            <div
+              class="sidebar-item"
               [class.active]="isRouteActive('list')"
               (click)="onHistoryIconClick()"
               [title]="'Ver tickets de soporte (' + activeCount() + ' activos)'"
@@ -92,18 +81,17 @@ import { HsiRobotLogoComponent } from '../../shared/components/hsi-robot-logo/hs
               }
             </div>
 
-            <!-- Base de Conocimiento (Agent) -->
-            <div 
-              class="sidebar-item" 
+            <div
+              class="sidebar-item"
               [class.active]="isKnowledgeBaseActive()"
               (click)="onKnowledgeBaseClick()"
               title="Base de Conocimiento"
             >
               <span class="material-icons">menu_book</span>
             </div>
-            <!-- Tickets archivados (Agent) -->
-            <div 
-              class="sidebar-item" 
+
+            <div
+              class="sidebar-item"
               [class.active]="isRouteActive('archived')"
               (click)="onArchivedTicketsClick()"
               title="Tickets archivados"
@@ -121,29 +109,26 @@ import { HsiRobotLogoComponent } from '../../shared/components/hsi-robot-logo/hs
       </aside>
 
       <main class="main-content">
-        <div style="height: 24px; flex-shrink: 0;"></div>
+        <div class="top-spacer"></div>
 
         <div class="content-area">
           <div class="content-card">
-            
             <router-outlet></router-outlet>
-            
           </div>
         </div>
 
-        @if (currentUserRole() === 'user') {
+        @if (isUserRole()) {
           <app-chatbot-widget (navigateToTickets)="onChatbotCTAClick()"></app-chatbot-widget>
         }
       </main>
     </div>
 
-    <!-- Logout confirmation popup -->
     @if (showLogoutConfirm()) {
       <div class="logout-overlay">
         <div class="logout-dialog">
           <span class="material-icons logout-icon">logout</span>
           <h4>Cerrar sesión</h4>
-          
+
           @if (hasActiveChat()) {
             <p class="logout-text">
               Tenés una conversación activa con el Asistente Virtual. Si cerrás sesión, perderás el progreso de tu consulta y el historial del chat.
@@ -153,7 +138,7 @@ import { HsiRobotLogoComponent } from '../../shared/components/hsi-robot-logo/hs
               ¿Estás seguro de que deseas cerrar sesión en el sistema?
             </p>
           }
-          
+
           <div class="logout-actions">
             <button class="cancel-btn" (click)="cancelLogout()">Cancelar</button>
             <button class="accept-btn" (click)="confirmLogout()">Cerrar sesión</button>
@@ -162,7 +147,6 @@ import { HsiRobotLogoComponent } from '../../shared/components/hsi-robot-logo/hs
       </div>
     }
 
-    <!-- About system modal (only shown once to new users) -->
     @if (showAboutModal()) {
       <div class="about-modal-overlay">
         <div class="about-modal-dialog">
@@ -170,7 +154,7 @@ import { HsiRobotLogoComponent } from '../../shared/components/hsi-robot-logo/hs
             <span class="material-icons info-logo-icon">info</span>
             <h3>¿Qué es el Sistema de Soporte de HSI?</h3>
           </div>
-          
+
           <div class="about-modal-body">
             <p class="intro-text">
               El Sistema de Soporte de HSI es la plataforma oficial para la gestión de consultas, reclamos e incidentes relacionados con la Historia de Salud Integrada en la Provincia de La Rioja. Permite reportar errores, solicitar asistencia técnica y hacer un seguimiento del estado de tus solicitudes de forma trazable y eficiente.
@@ -181,14 +165,14 @@ import { HsiRobotLogoComponent } from '../../shared/components/hsi-robot-logo/hs
             <div class="chatbot-highlight-box">
               <div class="box-header">
                 <h4>Asistente Virtual 24/7</h4>
-                <div class="mini-bot-icon" style="background: none; width: auto; height: auto;">
+                <div class="mini-bot-icon">
                   <hsi-robot-logo size="32px" [followMouse]="false"></hsi-robot-logo>
                 </div>
               </div>
               <p class="box-description">
                 El chatbot está disponible las 24 horas para responder preguntas frecuentes, orientarte en el sistema y guiarte en la carga de tickets. Si tu consulta lo requiere, el asistente escalará automáticamente el caso a un agente de soporte.
               </p>
-              
+
               <ul class="capabilities-list">
                 <li>
                   <span class="material-icons check-icon">check</span>
@@ -209,7 +193,7 @@ import { HsiRobotLogoComponent } from '../../shared/components/hsi-robot-logo/hs
               </ul>
             </div>
           </div>
-          
+
           <div class="about-modal-actions">
             <button class="accept-btn" (click)="closeAboutModal()">Comenzar</button>
           </div>
@@ -225,7 +209,6 @@ import { HsiRobotLogoComponent } from '../../shared/components/hsi-robot-logo/hs
       overflow: hidden;
     }
 
-    /* Sidebar Navigation Styles */
     .sidebar {
       width: 64px;
       height: 100vh;
@@ -274,7 +257,6 @@ import { HsiRobotLogoComponent } from '../../shared/components/hsi-robot-logo/hs
       position: absolute;
       left: calc(100% + 12px);
       top: 50%;
-      transform: translateY(-50%);
       background-color: #1e1d2e;
       color: white;
       padding: 6px 12px;
@@ -326,16 +308,14 @@ import { HsiRobotLogoComponent } from '../../shared/components/hsi-robot-logo/hs
       font-size: 24px;
     }
 
-    /* Active history state */
     .sidebar-item.active {
       color: var(--color-accent-mint);
     }
-    
+
     .sidebar-item.active:hover {
       background-color: rgba(119, 194, 216, 0.15);
     }
 
-    /* Inactive history state */
     .sidebar-item.inactive {
       color: var(--color-text-muted);
       cursor: not-allowed;
@@ -361,7 +341,6 @@ import { HsiRobotLogoComponent } from '../../shared/components/hsi-robot-logo/hs
       padding: 0 4px;
     }
 
-    /* Bottom Profile / Logout */
     .profile-btn {
       color: var(--color-text-muted);
     }
@@ -371,28 +350,6 @@ import { HsiRobotLogoComponent } from '../../shared/components/hsi-robot-logo/hs
       background-color: rgba(255,255,255,0.08);
     }
 
-    .profile-btn .tooltip {
-      visibility: hidden;
-      position: absolute;
-      left: 74px;
-      background-color: #333143;
-      color: white;
-      padding: 4px 8px;
-      border-radius: 4px;
-      font-family: var(--font-body);
-      font-size: 11px;
-      white-space: nowrap;
-      border: 1px solid var(--color-border);
-      opacity: 0;
-      transition: opacity 0.2s ease;
-    }
-
-    .profile-btn:hover .tooltip {
-      visibility: visible;
-      opacity: 1;
-    }
-
-    /* Main Area Layout */
     .main-content {
       flex: 1;
       background-color: var(--color-bg-secondary);
@@ -401,53 +358,11 @@ import { HsiRobotLogoComponent } from '../../shared/components/hsi-robot-logo/hs
       overflow-y: auto;
     }
 
-    /* Top Nav Bar Pill Buttons */
-    .nav-top {
-      display: flex;
-      justify-content: center;
-      padding-top: 32px;
-      padding-bottom: 8px;
+    .top-spacer {
+      height: 24px;
       flex-shrink: 0;
     }
 
-    .pill-nav-container {
-      display: flex;
-      gap: 24px;
-    }
-
-    .pill-btn {
-      font-family: var(--font-heading);
-      font-size: 14px;
-      font-weight: 500;
-      border-radius: 24px;
-      padding: 12px 28px;
-      cursor: pointer;
-      transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
-      outline: none;
-      text-decoration: none;
-    }
-
-    /* Inactive tab button */
-    .pill-btn:not(.active) {
-      background-color: var(--color-bg-primary);
-      border: 1.5px solid var(--color-border);
-      color: var(--color-text-primary);
-    }
-
-    .pill-btn:not(.active):hover {
-      border-color: var(--color-accent-teal);
-      background-color: var(--color-bg-secondary);
-    }
-
-    /* Active selected tab button */
-    .pill-btn.active {
-      background-color: var(--color-accent-teal);
-      color: white;
-      border: none;
-      box-shadow: var(--shadow-pill-active);
-    }
-
-    /* Content Card Container Styles */
     .content-area {
       flex: 1;
       padding: 0 24px 24px 24px;
@@ -464,50 +379,6 @@ import { HsiRobotLogoComponent } from '../../shared/components/hsi-robot-logo/hs
       min-height: 520px;
     }
 
-    /* Tab Switch Transition Animation */
-    .tab-content-fade {
-      display: block;
-      animation: fadeIn 0.4s ease;
-    }
-
-    @keyframes fadeIn {
-      from {
-        opacity: 0;
-        transform: translateY(10px);
-      }
-      to {
-        opacity: 1;
-        transform: translateY(0);
-      }
-    }
-
-    /* Lazy placeholder for Defer */
-    .lazy-placeholder {
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      height: 400px;
-      color: var(--color-text-muted);
-      gap: 16px;
-    }
-
-    .loading-spin {
-      font-size: 32px;
-      animation: spin 1.2s linear infinite;
-    }
-
-    @keyframes spin {
-      from { transform: rotate(0deg); }
-      to { transform: rotate(360deg); }
-    }
-
-    .lazy-placeholder p {
-      font-family: var(--font-body);
-      font-size: 14px;
-    }
-
-    /* Logout Modal Styles */
     .logout-overlay {
       position: fixed;
       top: 0;
@@ -520,10 +391,10 @@ import { HsiRobotLogoComponent } from '../../shared/components/hsi-robot-logo/hs
       display: flex;
       align-items: center;
       justify-content: center;
-      animation: logoutFadeIn 0.2s ease-out;
+      animation: modalFadeIn 0.2s ease-out;
     }
 
-    @keyframes logoutFadeIn {
+    @keyframes modalFadeIn {
       from { opacity: 0; }
       to { opacity: 1; }
     }
@@ -541,13 +412,13 @@ import { HsiRobotLogoComponent } from '../../shared/components/hsi-robot-logo/hs
       flex-direction: column;
       align-items: center;
       gap: 16px;
-      animation: logoutScaleIn 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+      animation: modalScaleIn 0.3s cubic-bezier(0.16, 1, 0.3, 1);
     }
 
-    @keyframes logoutScaleIn {
+    @keyframes modalScaleIn {
       from {
         opacity: 0;
-        transform: scale(0.9) translateY(10px);
+        transform: scale(0.92) translateY(12px);
       }
       to {
         opacity: 1;
@@ -626,7 +497,6 @@ import { HsiRobotLogoComponent } from '../../shared/components/hsi-robot-logo/hs
       transform: translateY(0);
     }
 
-    /* About Modal Styles */
     .about-modal-overlay {
       position: fixed;
       top: 0;
@@ -639,12 +509,7 @@ import { HsiRobotLogoComponent } from '../../shared/components/hsi-robot-logo/hs
       display: flex;
       align-items: center;
       justify-content: center;
-      animation: aboutFadeIn 0.25s ease-out;
-    }
-
-    @keyframes aboutFadeIn {
-      from { opacity: 0; }
-      to { opacity: 1; }
+      animation: modalFadeIn 0.25s ease-out;
     }
 
     .about-modal-dialog {
@@ -658,18 +523,7 @@ import { HsiRobotLogoComponent } from '../../shared/components/hsi-robot-logo/hs
       display: flex;
       flex-direction: column;
       gap: 20px;
-      animation: aboutScaleIn 0.35s cubic-bezier(0.16, 1, 0.3, 1);
-    }
-
-    @keyframes aboutScaleIn {
-      from {
-        opacity: 0;
-        transform: scale(0.92) translateY(15px);
-      }
-      to {
-        opacity: 1;
-        transform: scale(1) translateY(0);
-      }
+      animation: modalScaleIn 0.35s cubic-bezier(0.16, 1, 0.3, 1);
     }
 
     .about-modal-header {
@@ -735,34 +589,10 @@ import { HsiRobotLogoComponent } from '../../shared/components/hsi-robot-logo/hs
     }
 
     .about-modal-body .mini-bot-icon {
-      width: 28px;
-      height: 28px;
-      border-radius: var(--radius-bot);
-      background: var(--bot-fab-gradient);
-      position: relative;
       display: flex;
       align-items: center;
       justify-content: center;
     }
-
-    .about-modal-body .bot-face {
-      width: 12px;
-      height: 8px;
-      border: 1.5px solid white;
-      border-radius: 2px;
-      position: relative;
-    }
-    .about-modal-body .bot-face::before, .about-modal-body .bot-face::after {
-      content: '';
-      position: absolute;
-      width: 2.5px;
-      height: 2.5px;
-      background-color: var(--bot-yellow);
-      border-radius: 50%;
-      top: 1.5px;
-    }
-    .about-modal-body .bot-face::before { left: 1.5px; }
-    .about-modal-body .bot-face::after { right: 1.5px; }
 
     .about-modal-body .box-description {
       margin: 0 0 14px 0;
@@ -828,11 +658,12 @@ import { HsiRobotLogoComponent } from '../../shared/components/hsi-robot-logo/hs
   `]
 })
 export class HomeComponent {
-  private authService = inject(AuthService);
-  private ticketService = inject(TicketService);
-  public router = inject(Router);
+  private readonly authService = inject(AuthService);
+  private readonly ticketService = inject(TicketService);
+  public readonly router = inject(Router);
 
-  currentUserRole = computed(() => this.authService.currentUser()?.role || '');
+  currentUserRole = computed(() => (this.authService.currentUser()?.role || '').toLowerCase());
+  isUserRole = computed(() => this.currentUserRole() === 'user');
   hasTickets = computed(() => this.ticketService.hasTickets());
   activeCount = computed(() => this.ticketService.activeCount());
 
@@ -844,7 +675,6 @@ export class HomeComponent {
     if (firstName && lastName) {
       return (firstName.charAt(0) + lastName.charAt(0)).toUpperCase();
     }
-    // Fallback: tomar las primeras 2 letras del nombre disponible
     const name = firstName || user.username || '';
     const parts = name.trim().split(/\s+/);
     if (parts.length >= 2) {
@@ -856,51 +686,50 @@ export class HomeComponent {
   currentUserDisplayName = computed(() => {
     const user = this.authService.currentUser();
     if (!user) return '';
-    // Preferir fullName (nombre + apellido completo desde BD), luego componer, luego username
     if (user.fullName) return user.fullName;
     if (user.firstName && user.lastName) return `${user.firstName} ${user.lastName}`;
     return user.firstName || user.username || 'Usuario';
   });
+
   showLogoutConfirm = signal(false);
   showAboutModal = signal(false);
 
   constructor() {
     effect(() => {
       const user = this.authService.currentUser();
-      if (user) {
-        this.ticketService.loadTicketsForUser(user.username);
-        this.checkAgentRedirect();
+      if (!user) return;
 
-        // Check if about popup has been shown for this user
-        if (typeof localStorage !== 'undefined') {
-          const aboutShownKey = `hsi_about_shown_${user.id}`;
-          const hasShown = localStorage.getItem(aboutShownKey);
-          if (!hasShown && user.role?.toLowerCase() === 'user') {
-            this.showAboutModal.set(true);
-          }
+      this.ticketService.loadTicketsForUser(user.username);
+      this.checkAgentRedirect();
+
+      if (typeof localStorage !== 'undefined' && user.role?.toLowerCase() === 'user') {
+        const aboutShownKey = `hsi_about_shown_${user.id}`;
+        if (!localStorage.getItem(aboutShownKey)) {
+          this.showAboutModal.set(true);
         }
       }
     });
 
-    this.router.events.subscribe((event) => {
-      if (event instanceof NavigationEnd) {
-        this.checkAgentRedirect();
-      }
-    });
+    this.router.events
+      .pipe(
+        filter((event): event is NavigationEnd => event instanceof NavigationEnd),
+        takeUntilDestroyed()
+      )
+      .subscribe(() => this.checkAgentRedirect());
   }
 
   checkAgentRedirect(): void {
-    const user = this.authService.currentUser();
-    if (user && (user.role === 'agent' || user.role === 'AGENT')) {
-      const currentUrl = this.router.url;
-      if (currentUrl === '/home' || currentUrl === '/home/about' || currentUrl === '/home/' || currentUrl.split('?')[0] === '/home/about') {
+    const role = this.currentUserRole();
+    if (role === 'agent' || role === 'owner' || role === 'admin') {
+      const basePath = this.router.url.split('?')[0];
+      if (basePath === '/home' || basePath === '/home/' || basePath === '/home/about') {
         this.router.navigate(['/home/tickets']);
       }
     }
   }
 
   onHistoryIconClick(): void {
-    if (this.currentUserRole() !== 'user' || this.hasTickets()) {
+    if (!this.isUserRole() || this.hasTickets()) {
       this.router.navigate(['/home/tickets'], { queryParams: { view: 'list' } });
     }
   }
@@ -936,7 +765,7 @@ export class HomeComponent {
     const view = urlTree.queryParams['view'];
 
     if (viewParam === 'list') {
-      return (!view || view === 'list');
+      return !view || view === 'list';
     }
     return view === viewParam;
   }
@@ -968,20 +797,18 @@ export class HomeComponent {
       sessionStorage.removeItem('hsi_chat_messages');
       sessionStorage.removeItem('hsi_chat_open');
     }
-    this.authService.logout().subscribe();
+    this.authService.logout().subscribe({ error: () => {} });
   }
 
   hasActiveChat(): boolean {
     if (typeof sessionStorage === 'undefined') return false;
     const saved = sessionStorage.getItem('hsi_chat_messages');
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        return Array.isArray(parsed) && parsed.length > 1;
-      } catch (e) {
-        return false;
-      }
+    if (!saved) return false;
+    try {
+      const parsed = JSON.parse(saved);
+      return Array.isArray(parsed) && parsed.length > 1;
+    } catch {
+      return false;
     }
-    return false;
   }
 }
