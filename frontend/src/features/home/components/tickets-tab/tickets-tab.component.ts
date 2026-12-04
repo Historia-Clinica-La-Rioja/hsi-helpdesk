@@ -646,7 +646,8 @@ export interface Priority {
                         (change)="onAgentChangePriority(ticket.id, $event)"
                         class="priority-select-agent"
                         [ngClass]="getPriorityClass(ticket.priority)"
-                        [disabled]="!!(ticket.assigned_to && ticket.assigned_to !== currentUserId())"
+                        [disabled]="ticket.status === 'resuelto' || !!(ticket.assigned_to && ticket.assigned_to !== currentUserId())"
+                        [title]="ticket.status === 'resuelto' ? 'No se puede cambiar la prioridad de un ticket resuelto hasta que sea reabierto' : (ticket.assigned_to && ticket.assigned_to !== currentUserId() ? 'Solo el agente asignado puede cambiar la prioridad' : 'Cambiar prioridad')"
                       >
                         <option value="Baja">Baja</option>
                         <option value="Media">Media</option>
@@ -744,12 +745,20 @@ export interface Priority {
                             <button 
                               type="button" 
                               class="resolve-action-btn"
-                              [disabled]="!hasAgentCommented(ticket) || ticket.close_requested"
+                              [disabled]="!hasAgentCommented(ticket) || ticket.close_requested || getCloseCooldownSeconds(ticket) > 0"
                               (click)="openResolveConfirmation(ticket.id)"
-                              [title]="!hasAgentCommented(ticket) ? 'Debes responder al ticket al menos una vez antes de poder proponer su resolución' : (ticket.close_requested ? 'Ya has solicitado el cierre del ticket' : 'Resolver Ticket')"
+                              [title]="getResolveButtonTooltip(ticket)"
                             >
-                              <span class="material-icons" style="font-size: 16px; vertical-align: middle;">task_alt</span>
-                              {{ ticket.close_requested ? 'Esperando Usuario' : 'Resolver Ticket' }}
+                              <span class="material-icons" style="font-size: 16px; vertical-align: middle;">
+                                {{ getCloseCooldownSeconds(ticket) > 0 ? 'hourglass_top' : 'task_alt' }}
+                              </span>
+                              @if (ticket.close_requested) {
+                                Esperando Usuario
+                              } @else if (getCloseCooldownSeconds(ticket) > 0) {
+                                Reintentar en {{ formatCooldown(getCloseCooldownSeconds(ticket)) }}
+                              } @else {
+                                Resolver Ticket
+                              }
                             </button>
                           } @else {
                             <div class="ticket-resolved-badge-large">
@@ -766,6 +775,8 @@ export interface Priority {
                           <button 
                             type="button" 
                             class="transfer-action-btn"
+                            [disabled]="ticket.status === 'resuelto'"
+                            [title]="ticket.status === 'resuelto' ? 'No se puede transferir un ticket resuelto hasta que sea reabierto' : 'Transferir Ticket'"
                             (click)="openTransferModal(ticket)"
                           >
                             <span class="material-icons" style="font-size: 16px; vertical-align: middle;">swap_horiz</span>
@@ -878,7 +889,7 @@ export interface Priority {
                     <textarea 
                       [(ngModel)]="newCommentText" 
                       name="newCommentText"
-                      [placeholder]="currentUserRole() === 'user' ? 'Escribí un comentario o respuesta para el equipo de soporte...' : 'Escribí una respuesta o comentario para el usuario...'"
+                      [placeholder]="ticket.status === 'resuelto' ? 'Escribí un comentario para reabrir este ticket...' : (currentUserRole() === 'user' ? 'Escribí un comentario o respuesta para el equipo de soporte...' : 'Escribí una respuesta o comentario para el usuario...')"
                       required
                     ></textarea>
                     <div class="comment-actions-row">
@@ -1046,7 +1057,7 @@ export interface Priority {
                   (click)="confirmTransfer()"
                 >
                   <span class="material-icons">trending_flat</span>
-                  Transferir
+                  {{ isTransferring() ? 'Transfiriendo...' : 'Transferir' }}
                 </button>
               </div>
             </div>
@@ -2122,9 +2133,15 @@ export interface Priority {
       background-position: right 10px center;
       background-size: 12px;
     }
-    .priority-select-agent:hover {
+    .priority-select-agent:hover:not(:disabled) {
       box-shadow: 0 4px 8px rgba(0, 0, 0, 0.08);
       transform: translateY(-1px);
+    }
+    .priority-select-agent:disabled {
+      opacity: 0.6;
+      cursor: not-allowed;
+      box-shadow: none;
+      transform: none;
     }
     .priority-select-agent.baja { 
       background-color: #EDF8F6; 
@@ -2853,11 +2870,16 @@ export interface Priority {
       transition: background-color 0.2s, transform 0.1s;
       outline: none;
     }
-    .resolve-action-btn:hover {
+    .resolve-action-btn:hover:not(:disabled) {
       background-color: #2E7D32;
     }
-    .resolve-action-btn:active {
+    .resolve-action-btn:active:not(:disabled) {
       transform: scale(0.97);
+    }
+    .resolve-action-btn:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+      background-color: #90A4AE;
     }
     .ticket-resolved-badge-large {
       display: inline-flex;
@@ -3279,11 +3301,16 @@ export interface Priority {
       transition: background-color 0.2s, transform 0.1s;
       outline: none;
     }
-    .transfer-action-btn:hover {
+    .transfer-action-btn:hover:not(:disabled) {
       background-color: #0277BD;
     }
-    .transfer-action-btn:active {
+    .transfer-action-btn:active:not(:disabled) {
       transform: scale(0.97);
+    }
+    .transfer-action-btn:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+      background-color: #90A4AE;
     }
     
     .transfer-modal-btn:hover {
@@ -4152,9 +4179,13 @@ export class TicketsTabComponent implements OnInit {
   private destroyRef = inject(DestroyRef);
   private http = inject(HttpClient);
   private pollingSub?: Subscription;
+  private cooldownSub?: Subscription;
   private route = inject(ActivatedRoute);
   private router = inject(Router);
   private initialViewDecided = signal(false);
+
+  nowTick = signal<number>(Date.now());
+  isTransferring = signal<boolean>(false);
 
   @ViewChild('commentsList') commentsList?: ElementRef<HTMLDivElement>;
 
@@ -4411,8 +4442,15 @@ export class TicketsTabComponent implements OnInit {
     const query = this.transferSearchQuery().toLowerCase().trim();
     const specFilter = this.selectedSpecializationFilter();
     const statusFilter = this.onlineStatusFilter();
+    const currentUserId = this.currentUserId();
+    const assignedTo = this.ticketToTransfer()?.assigned_to;
 
     return this.agentsList().filter(agent => {
+      // 0. Exclude self and currently assigned agent (prevent self-transfer)
+      if (agent.id === currentUserId || (assignedTo && agent.id === assignedTo)) {
+        return false;
+      }
+
       // 1. Text Search Filter
       const name = `${agent.first_name} ${agent.last_name}`.toLowerCase();
       const spec = (agent.specialization || '').toLowerCase();
@@ -4441,11 +4479,20 @@ export class TicketsTabComponent implements OnInit {
   });
 
   isTransferDisabled = computed(() => {
+    if (this.isTransferring()) {
+      return true;
+    }
+
+    const ticket = this.ticketToTransfer();
+    if (!ticket || ticket.status === 'resuelto') {
+      return true;
+    }
+
     const agentId = this.selectedTransferAgentId();
     const reason = this.transferReason().trim();
 
-    // Disabled if no agent selected, or reason is less than 4 chars
-    if (!agentId || reason.length < 4) {
+    // Disabled if no agent selected, self-transfer, or reason is less than 4 chars
+    if (!agentId || agentId === this.currentUserId() || reason.length < 4) {
       return true;
     }
 
@@ -5195,12 +5242,41 @@ export class TicketsTabComponent implements OnInit {
       this.recargarMensajesSilencioso();
     });
 
+    // ⏱️ Reloj de 1 segundo para actualizar el temporizador de cooldown tras rechazo de cierre
+    this.cooldownSub = interval(1000).subscribe(() => {
+      const sel = this.selectedTicket();
+      if (this.innerViewMode() === 'detail' && sel?.close_rejected_at) {
+        this.nowTick.set(Date.now());
+      }
+    });
+
     // 🧹 LIMPIEZA AUTOMÁTICA: Usamos tu destroyRef para apagar el reloj
     this.destroyRef.onDestroy(() => {
       if (this.pollingSub) {
         this.pollingSub.unsubscribe();
       }
+      if (this.cooldownSub) {
+        this.cooldownSub.unsubscribe();
+      }
     });
+  }
+
+  private parseTicket(raw: any, fallbackMessages?: TicketMessage[]): Ticket {
+    return {
+      ...raw,
+      created_at: new Date(raw.created_at),
+      updated_at: new Date(raw.updated_at),
+      closed_at: raw.closed_at ? new Date(raw.closed_at) : undefined,
+      resolved_at: raw.resolved_at ? new Date(raw.resolved_at) : undefined,
+      reopened_at: raw.reopened_at ? new Date(raw.reopened_at) : undefined,
+      close_rejected_at: raw.close_rejected_at ? new Date(raw.close_rejected_at) : undefined,
+      messages: raw.messages
+        ? raw.messages.map((m: any) => ({
+            ...m,
+            created_at: new Date(m.created_at)
+          }))
+        : (fallbackMessages ?? [])
+    };
   }
 
   recargarMensajesSilencioso() {
@@ -5211,21 +5287,23 @@ export class TicketsTabComponent implements OnInit {
         next: (updatedTicket) => {
           const mensajesActuales = sel.messages?.length || 0;
           const mensajesNuevos = updatedTicket.messages?.length || 0;
+          const prevRejectedAt = sel.close_rejected_at ? new Date(sel.close_rejected_at).getTime() : 0;
+          const nextRejectedAt = updatedTicket.close_rejected_at ? new Date(updatedTicket.close_rejected_at).getTime() : 0;
+          const prevReopenedAt = sel.reopened_at ? new Date(sel.reopened_at).getTime() : 0;
+          const nextReopenedAt = updatedTicket.reopened_at ? new Date(updatedTicket.reopened_at).getTime() : 0;
 
-          // Solo repintamos el ticket si llegó un mensaje nuevo o si alguien le cambió el estado
-          if (mensajesNuevos > mensajesActuales || updatedTicket.status !== sel.status) {
-            const parsed = {
-              ...updatedTicket,
-              created_at: new Date(updatedTicket.created_at),
-              updated_at: new Date(updatedTicket.updated_at),
-              closed_at: updatedTicket.closed_at ? new Date(updatedTicket.closed_at) : undefined,
-              resolved_at: updatedTicket.resolved_at ? new Date(updatedTicket.resolved_at) : undefined,
-              reopened_at: updatedTicket.reopened_at ? new Date(updatedTicket.reopened_at) : undefined,
-              messages: updatedTicket.messages ? updatedTicket.messages.map((m: any) => ({
-                ...m,
-                created_at: new Date(m.created_at)
-              })) : []
-            };
+          const hasChanged =
+            mensajesNuevos !== mensajesActuales ||
+            updatedTicket.status !== sel.status ||
+            updatedTicket.priority !== sel.priority ||
+            updatedTicket.assigned_to !== sel.assigned_to ||
+            !!updatedTicket.close_requested !== !!sel.close_requested ||
+            prevRejectedAt !== nextRejectedAt ||
+            prevReopenedAt !== nextReopenedAt;
+
+          if (hasChanged) {
+            const parsed = this.parseTicket(updatedTicket);
+            this.nowTick.set(Date.now());
             this.selectedTicket.set(parsed);
 
             // Mark as seen immediately since the user is in detail view of this ticket
@@ -5504,18 +5582,8 @@ export class TicketsTabComponent implements OnInit {
     }
     this.ticketService.getTicketDetails(t.id).subscribe({
       next: (fullTicket) => {
-        const parsed = {
-          ...fullTicket,
-          created_at: new Date(fullTicket.created_at),
-          updated_at: new Date(fullTicket.updated_at),
-          closed_at: fullTicket.closed_at ? new Date(fullTicket.closed_at) : undefined,
-          resolved_at: fullTicket.resolved_at ? new Date(fullTicket.resolved_at) : undefined,
-          reopened_at: fullTicket.reopened_at ? new Date(fullTicket.reopened_at) : undefined,
-          messages: fullTicket.messages ? fullTicket.messages.map((m: any) => ({
-            ...m,
-            created_at: new Date(m.created_at)
-          })) : []
-        };
+        const parsed = this.parseTicket(fullTicket);
+        this.nowTick.set(Date.now());
         this.selectedTicket.set(parsed);
         this.setViewMode('detail');
         this.ticketSelected.emit(parsed);
@@ -5606,18 +5674,8 @@ export class TicketsTabComponent implements OnInit {
         this.newCommentText = '';
         this.ticketService.getTicketDetails(t.id).subscribe({
           next: (updatedTicket) => {
-            const parsed = {
-              ...updatedTicket,
-              created_at: new Date(updatedTicket.created_at),
-              updated_at: new Date(updatedTicket.updated_at),
-              closed_at: updatedTicket.closed_at ? new Date(updatedTicket.closed_at) : undefined,
-              resolved_at: updatedTicket.resolved_at ? new Date(updatedTicket.resolved_at) : undefined,
-              reopened_at: updatedTicket.reopened_at ? new Date(updatedTicket.reopened_at) : undefined,
-              messages: updatedTicket.messages ? updatedTicket.messages.map((m: any) => ({
-                ...m,
-                created_at: new Date(m.created_at)
-              })) : []
-            };
+            const parsed = this.parseTicket(updatedTicket);
+            this.nowTick.set(Date.now());
             this.selectedTicket.set(parsed);
             this.isSendingComment.set(false);
           },
@@ -5729,19 +5787,12 @@ export class TicketsTabComponent implements OnInit {
   onAssignChange(ticketId: string, event: Event): void {
     const select = event.target as HTMLSelectElement;
     const agentId = select.value;
-    if (!agentId) return;
+    if (!agentId || agentId === this.currentUserId()) return;
+    if (this.selectedTicket()?.status === 'resuelto') return;
 
     this.ticketService.assignTicket(ticketId, agentId).subscribe({
       next: (updatedTicket) => {
-        const parsed = {
-          ...updatedTicket,
-          created_at: new Date(updatedTicket.created_at),
-          updated_at: new Date(updatedTicket.updated_at),
-          messages: updatedTicket.messages ? updatedTicket.messages.map((m: any) => ({
-            ...m,
-            created_at: new Date(m.created_at)
-          })) : []
-        };
+        const parsed = this.parseTicket(updatedTicket, this.selectedTicket()?.messages);
         this.selectedTicket.set(parsed);
       },
       error: (err) => {
@@ -5753,22 +5804,19 @@ export class TicketsTabComponent implements OnInit {
   changeStatusQuick(ticketId: string, status: string): void {
     this.ticketService.updateTicketStatus(ticketId, status).subscribe({
       next: (updatedTicket) => {
-        const parsed = {
-          ...updatedTicket,
-          created_at: new Date(updatedTicket.created_at),
-          updated_at: new Date(updatedTicket.updated_at),
-          closed_at: updatedTicket.closed_at ? new Date(updatedTicket.closed_at) : undefined,
-          resolved_at: updatedTicket.resolved_at ? new Date(updatedTicket.resolved_at) : undefined,
-          reopened_at: updatedTicket.reopened_at ? new Date(updatedTicket.reopened_at) : undefined,
-          messages: updatedTicket.messages ? updatedTicket.messages.map((m: any) => ({
-            ...m,
-            created_at: new Date(m.created_at)
-          })) : []
-        };
+        const parsed = this.parseTicket(updatedTicket, this.selectedTicket()?.messages);
+        this.nowTick.set(Date.now());
         this.selectedTicket.set(parsed);
+        this.ticketService.getTicketDetails(ticketId).subscribe({
+          next: (fullTicket) => {
+            this.nowTick.set(Date.now());
+            this.selectedTicket.set(this.parseTicket(fullTicket));
+          }
+        });
       },
       error: (err) => {
         console.error('Error changing ticket status:', err);
+        alert(err.error?.error || 'No se pudo actualizar el estado del ticket');
       }
     });
   }
@@ -5837,6 +5885,7 @@ export class TicketsTabComponent implements OnInit {
   }
 
   openTransferModal(ticket: Ticket): void {
+    if (ticket.status === 'resuelto') return;
     this.ticketToTransfer.set(ticket);
     this.selectedTransferAgentId.set('');
     this.transferReason.set('');
@@ -5852,7 +5901,7 @@ export class TicketsTabComponent implements OnInit {
   }
 
   selectAgentForTransfer(agent: any): void {
-    if (!agent.is_active) return; // Cannot select inactive agents
+    if (!agent.is_active || agent.id === this.currentUserId()) return; // Cannot select inactive agents or self
     this.selectedTransferAgentId.set(agent.id);
   }
 
@@ -5868,34 +5917,41 @@ export class TicketsTabComponent implements OnInit {
   }
 
   confirmTransfer(): void {
-    const ticketId = this.ticketToTransfer()?.id;
+    if (this.isTransferring()) return;
+
+    const ticket = this.ticketToTransfer();
+    const ticketId = ticket?.id;
     const agentId = this.selectedTransferAgentId();
     const reason = this.transferReason().trim();
 
-    if (!ticketId || !agentId || reason.length < 4) return;
+    if (!ticketId || !agentId || agentId === this.currentUserId() || reason.length < 4 || ticket?.status === 'resuelto') return;
 
+    this.isTransferring.set(true);
     this.ticketService.assignTicket(ticketId, agentId, reason).subscribe({
       next: (updatedTicket) => {
-        const parsed = {
-          ...updatedTicket,
-          created_at: new Date(updatedTicket.created_at),
-          updated_at: new Date(updatedTicket.updated_at),
-          messages: updatedTicket.messages ? updatedTicket.messages.map((m: any) => ({
-            ...m,
-            created_at: new Date(m.created_at)
-          })) : []
-        };
+        const parsed = this.parseTicket(updatedTicket, this.selectedTicket()?.messages);
         this.selectedTicket.set(parsed);
+        this.ticketService.getTicketDetails(ticketId).subscribe({
+          next: (fullTicket) => {
+            this.selectedTicket.set(this.parseTicket(fullTicket));
+          }
+        });
+        this.isTransferring.set(false);
         this.closeTransferModal();
         this.showTransferSuccess.set(true);
       },
       error: (err) => {
         console.error('Error transferring ticket:', err);
+        this.isTransferring.set(false);
+        alert('No se pudo transferir el ticket: ' + (err.error?.error || err.message));
       }
     });
   }
 
   openResolveConfirmation(ticketId: string): void {
+    const ticket = this.selectedTicket();
+    if (!ticket || ticket.status === 'resuelto' || ticket.close_requested) return;
+    if (!this.hasAgentCommented(ticket) || this.getCloseCooldownSeconds(ticket) > 0) return;
     this.ticketToResolveId.set(ticketId);
     this.showResolveConfirmModal.set(true);
   }
@@ -5915,25 +5971,64 @@ export class TicketsTabComponent implements OnInit {
 
   hasAgentCommented(ticket: Ticket): boolean {
     if (!ticket || !ticket.messages) return false;
-    return ticket.messages.some(m => m.role === 'agent' || m.role === 'admin' || m.role === 'owner');
+    const reopenedAtMs = ticket.reopened_at ? new Date(ticket.reopened_at).getTime() : null;
+    return ticket.messages.some(m => {
+      const isAgentRole = m.role === 'agent' || m.role === 'admin' || m.role === 'owner';
+      if (!isAgentRole) return false;
+      if (reopenedAtMs !== null) {
+        return new Date(m.created_at).getTime() > reopenedAtMs;
+      }
+      return true;
+    });
+  }
+
+  getCloseCooldownSeconds(ticket: Ticket): number {
+    if (!ticket || !ticket.close_rejected_at) return 0;
+    const rejectedAtMs = new Date(ticket.close_rejected_at).getTime();
+
+    // Si el usuario envió una respuesta luego de rechazar la solicitud, el timer queda obsoleto
+    if (ticket.messages && ticket.messages.some(m => m.role === 'user' && new Date(m.created_at).getTime() > rejectedAtMs)) {
+      return 0;
+    }
+
+    const totalCooldownMs = 5 * 60 * 1000;
+    const remainingMs = totalCooldownMs - (this.nowTick() - rejectedAtMs);
+    if (remainingMs <= 0) return 0;
+    return Math.min(300, Math.ceil(remainingMs / 1000));
+  }
+
+  formatCooldown(totalSeconds: number): string {
+    const mins = Math.floor(totalSeconds / 60);
+    const secs = totalSeconds % 60;
+    return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  }
+
+  getResolveButtonTooltip(ticket: Ticket): string {
+    if (!this.hasAgentCommented(ticket)) {
+      return ticket.reopened_at
+        ? 'Debes interactuar al menos una vez con el usuario luego de reabrir el ticket antes de poder solicitar su resolución'
+        : 'Debes responder al ticket al menos una vez antes de poder proponer su resolución';
+    }
+    if (ticket.close_requested) {
+      return 'Ya has solicitado el cierre del ticket';
+    }
+    const cooldown = this.getCloseCooldownSeconds(ticket);
+    if (cooldown > 0) {
+      return `El usuario rechazó la solicitud. Podrás reintentar en ${this.formatCooldown(cooldown)} o cuando el usuario envíe una respuesta.`;
+    }
+    return 'Resolver Ticket';
   }
 
   onConfirmClose(ticketId: string): void {
     this.ticketService.confirmClose(ticketId).subscribe({
       next: (updatedTicket) => {
-        const parsed = {
-          ...updatedTicket,
-          created_at: new Date(updatedTicket.created_at),
-          updated_at: new Date(updatedTicket.updated_at),
-          closed_at: updatedTicket.closed_at ? new Date(updatedTicket.closed_at) : undefined,
-          resolved_at: updatedTicket.resolved_at ? new Date(updatedTicket.resolved_at) : undefined,
-          reopened_at: updatedTicket.reopened_at ? new Date(updatedTicket.reopened_at) : undefined,
-          messages: updatedTicket.messages ? updatedTicket.messages.map((m: any) => ({
-            ...m,
-            created_at: new Date(m.created_at)
-          })) : []
-        };
+        const parsed = this.parseTicket(updatedTicket, this.selectedTicket()?.messages);
         this.selectedTicket.set(parsed);
+        this.ticketService.getTicketDetails(ticketId).subscribe({
+          next: (fullTicket) => {
+            this.selectedTicket.set(this.parseTicket(fullTicket));
+          }
+        });
       },
       error: (err) => {
         console.error('Error confirming ticket resolution:', err);
@@ -5944,19 +6039,15 @@ export class TicketsTabComponent implements OnInit {
   onRejectClose(ticketId: string): void {
     this.ticketService.rejectClose(ticketId).subscribe({
       next: (updatedTicket) => {
-        const parsed = {
-          ...updatedTicket,
-          created_at: new Date(updatedTicket.created_at),
-          updated_at: new Date(updatedTicket.updated_at),
-          closed_at: updatedTicket.closed_at ? new Date(updatedTicket.closed_at) : undefined,
-          resolved_at: updatedTicket.resolved_at ? new Date(updatedTicket.resolved_at) : undefined,
-          reopened_at: updatedTicket.reopened_at ? new Date(updatedTicket.reopened_at) : undefined,
-          messages: updatedTicket.messages ? updatedTicket.messages.map((m: any) => ({
-            ...m,
-            created_at: new Date(m.created_at)
-          })) : []
-        };
+        const parsed = this.parseTicket(updatedTicket, this.selectedTicket()?.messages);
+        this.nowTick.set(Date.now());
         this.selectedTicket.set(parsed);
+        this.ticketService.getTicketDetails(ticketId).subscribe({
+          next: (fullTicket) => {
+            this.nowTick.set(Date.now());
+            this.selectedTicket.set(this.parseTicket(fullTicket));
+          }
+        });
       },
       error: (err) => {
         console.error('Error rejecting ticket resolution:', err);
@@ -5971,6 +6062,11 @@ export class TicketsTabComponent implements OnInit {
 
     const currentTicket = this.selectedTicket();
     const oldPriority = currentTicket?.priority || 'Media';
+
+    if (currentTicket?.status === 'resuelto') {
+      selectEl.value = oldPriority;
+      return;
+    }
 
     if (newPriority === oldPriority) return;
 
@@ -5992,23 +6088,22 @@ export class TicketsTabComponent implements OnInit {
     const pending = this.pendingPriorityChange();
     if (!pending) return;
 
+    if (this.selectedTicket()?.status === 'resuelto') {
+      this.closePriorityConfirmModal();
+      return;
+    }
+
     this.showPriorityConfirmModal.set(false);
 
     this.ticketService.changePriority(pending.ticketId, pending.newPriority).subscribe({
       next: (updatedTicket) => {
-        const parsed = {
-          ...updatedTicket,
-          created_at: new Date(updatedTicket.created_at),
-          updated_at: new Date(updatedTicket.updated_at),
-          closed_at: updatedTicket.closed_at ? new Date(updatedTicket.closed_at) : undefined,
-          resolved_at: updatedTicket.resolved_at ? new Date(updatedTicket.resolved_at) : undefined,
-          reopened_at: updatedTicket.reopened_at ? new Date(updatedTicket.reopened_at) : undefined,
-          messages: updatedTicket.messages ? updatedTicket.messages.map((m: any) => ({
-            ...m,
-            created_at: new Date(m.created_at)
-          })) : []
-        };
+        const parsed = this.parseTicket(updatedTicket, this.selectedTicket()?.messages);
         this.selectedTicket.set(parsed);
+        this.ticketService.getTicketDetails(pending.ticketId).subscribe({
+          next: (fullTicket) => {
+            this.selectedTicket.set(this.parseTicket(fullTicket));
+          }
+        });
         this.pendingPriorityChange.set(null);
       },
       error: (err) => {

@@ -32,6 +32,7 @@ export interface Ticket {
   transfer_reason?: string;
   close_requested?: boolean;
   close_requested_by?: string;
+  close_rejected_at?: Date;
   resolved_by?: string;
   creator_name?: string;
   creator_email?: string;
@@ -87,6 +88,7 @@ export class TicketService {
           closed_at: t.closed_at ? new Date(t.closed_at) : undefined,
           resolved_at: t.resolved_at ? new Date(t.resolved_at) : undefined,
           reopened_at: t.reopened_at ? new Date(t.reopened_at) : undefined,
+          close_rejected_at: t.close_rejected_at ? new Date(t.close_rejected_at) : undefined,
           messages: t.messages ? t.messages.map((m: any) => ({
             ...m,
             created_at: new Date(m.created_at)
@@ -123,6 +125,7 @@ export class TicketService {
           closed_at: t.closed_at ? new Date(t.closed_at) : undefined,
           resolved_at: t.resolved_at ? new Date(t.resolved_at) : undefined,
           reopened_at: t.reopened_at ? new Date(t.reopened_at) : undefined,
+          close_rejected_at: t.close_rejected_at ? new Date(t.close_rejected_at) : undefined,
           messages: t.messages ? t.messages.map((m: any) => ({
             ...m,
             created_at: new Date(m.created_at)
@@ -263,6 +266,7 @@ export class TicketService {
               reopened_at: res.reopened_at ? new Date(res.reopened_at) : undefined,
               close_requested: res.close_requested,
               close_requested_by: res.close_requested_by,
+              close_rejected_at: res.close_rejected_at ? new Date(res.close_rejected_at) : undefined,
               resolved_by: res.resolved_by
             };
           }
@@ -292,6 +296,7 @@ export class TicketService {
               reopened_at: res.reopened_at ? new Date(res.reopened_at) : undefined,
               close_requested: res.close_requested,
               close_requested_by: res.close_requested_by,
+              close_rejected_at: res.close_rejected_at ? new Date(res.close_rejected_at) : undefined,
               resolved_by: res.resolved_by
             };
           }
@@ -320,7 +325,8 @@ export class TicketService {
               resolved_at: res.resolved_at ? new Date(res.resolved_at) : undefined,
               reopened_at: res.reopened_at ? new Date(res.reopened_at) : undefined,
               close_requested: res.close_requested,
-              close_requested_by: res.close_requested_by
+              close_requested_by: res.close_requested_by,
+              close_rejected_at: res.close_rejected_at ? new Date(res.close_rejected_at) : undefined
             };
           }
           return t;
