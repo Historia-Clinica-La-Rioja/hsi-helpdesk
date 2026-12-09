@@ -326,11 +326,10 @@ func (s *ticketService) AddMessage(userObjectID primitive.ObjectID, role string,
 	fullName := formatUserDisplayName(user, "Usuario", false)
 
 	status := StateIDToName[dbT.StateID]
-	now := time.Now()
-	var stateChangeAudit string
 	now := time.Now().UTC().Truncate(time.Millisecond)
+	var stateChangeAudit string
 
-	if roleLower == "agent" || roleLower == "owner" || roleLower == "admin" {
+	if isSupportRole(roleLower) {
 		if status == "resuelto" || status == "cerrado" {
 			dbT.StateID = StateNameToID["reabierto"]
 			if dbT.AssignedTo == nil {
@@ -342,22 +341,16 @@ func (s *ticketService) AddMessage(userObjectID primitive.ObjectID, role string,
 			dbT.CloseRequested = false
 			dbT.CloseRequestedBy = nil
 			dbT.CloseRejectedAt = nil
-			dbT.UpdatedAt = now
-			stateChanged = true
 			stateChangeAudit = fmt.Sprintf("Agente %s reabrió el ticket.", fullName)
 		} else if status == "abierto" || dbT.AssignedTo == nil {
 			dbT.AssignedTo = &userObjectID
 			dbT.StateID = StateNameToID["en_progreso"]
-			dbT.UpdatedAt = now
-			stateChanged = true
 			stateChangeAudit = fmt.Sprintf("Agente %s tomó el ticket y comenzó a responder. Estado cambiado a En progreso.", fullName)
 		} else if status == "reabierto" {
 			if dbT.ReopenedAt != nil && !now.After(dbT.ReopenedAt.UTC().Truncate(time.Millisecond)) {
 				now = dbT.ReopenedAt.UTC().Truncate(time.Millisecond).Add(time.Millisecond)
 			}
 			dbT.StateID = StateNameToID["en_progreso"]
-			dbT.UpdatedAt = now
-			stateChanged = true
 			stateChangeAudit = fmt.Sprintf("Agente %s respondió al ticket reabierto. Estado cambiado a En progreso.", fullName)
 		}
 	} else if roleLower == "user" {
@@ -371,30 +364,17 @@ func (s *ticketService) AddMessage(userObjectID primitive.ObjectID, role string,
 			dbT.ClosedAt = nil
 			dbT.CloseRequested = false
 			dbT.CloseRequestedBy = nil
-			dbT.UpdatedAt = now
-			stateChanged = true
 			stateChangeAudit = fmt.Sprintf("Usuario %s reabrió el ticket.", fullName)
 		}
 	}
 
-	// Always update the ticket's UpdateAt timestamp and save it in repository
 	dbT.UpdatedAt = now
-	err = s.ticketRepo.Update(dbT)
-	if err != nil {
+	if err := s.ticketRepo.Update(dbT); err != nil {
 		return nil, fmt.Errorf("error updating ticket: %w", err)
 	}
 
-	if stateChanged {
-		auditState := &models.AuditLog{
-			ID:          primitive.NewObjectID(),
-			TicketID:    ticketID,
-			UserID:      userObjectID,
-			Type:        "MESSAGE",
-			Description: stateChangeAudit,
-			InsertedAt:  now,
-		}
-		// OPTIMIZACIÓN: Ejecutar en segundo plano
-		go func(a *models.AuditLog) { _ = s.ticketRepo.InsertAuditLog(a) }(auditState)
+	if stateChangeAudit != "" {
+		s.recordAuditAsync(ticketID, userObjectID, stateChangeAudit)
 	}
 
 	dbMsg := &models.DBMessage{
@@ -449,16 +429,7 @@ func (s *ticketService) UpdateTicketStatus(userObjectID primitive.ObjectID, role
 	fullName := s.resolveUserDisplayName(userObjectID, "Agente de Soporte", false)
 	statusLower := strings.ToLower(newStatus)
 
-	user, err := s.ticketRepo.FindUserByID(userObjectID)
-	fullName := "Agente de Soporte"
-	if err == nil && user != nil {
-		fullName = strings.TrimSpace(fmt.Sprintf("%s %s", user.FirstName, user.LastName))
-		if fullName == "" {
-			fullName = user.Username
-		}
-	}
-
-	if strings.ToLower(newStatus) == "resuelto" || strings.ToLower(newStatus) == "cerrado" {
+	if statusLower == "resuelto" || statusLower == "cerrado" {
 		currStatus := StateIDToName[dbT.StateID]
 		if currStatus == "resuelto" || currStatus == "cerrado" {
 			return nil, errors.New("el ticket ya se encuentra resuelto")
@@ -485,7 +456,7 @@ func (s *ticketService) UpdateTicketStatus(userObjectID primitive.ObjectID, role
 		}
 		hasAgentComment := false
 		for _, msg := range dbMsgs {
-			if msg.Role == "agent" || msg.Role == "admin" || msg.Role == "owner" {
+			if isSupportRole(msg.Role) {
 				if dbT.ReopenedAt != nil {
 					if msg.SentAt.UTC().Truncate(time.Millisecond).After(dbT.ReopenedAt.UTC().Truncate(time.Millisecond)) {
 						hasAgentComment = true
@@ -504,13 +475,10 @@ func (s *ticketService) UpdateTicketStatus(userObjectID primitive.ObjectID, role
 			return nil, errors.New("debes responder al ticket al menos una vez antes de poder resolverlo")
 		}
 
-		// 3. Proponer resolución (no cambia el estado a resuelto inmediatamente)
 		dbT.CloseRequested = true
 		dbT.CloseRequestedBy = &userObjectID
 		dbT.CloseRejectedAt = nil
-
-		err = s.ticketRepo.Update(dbT)
-		if err != nil {
+		if err := s.ticketRepo.Update(dbT); err != nil {
 			return nil, err
 		}
 
@@ -551,11 +519,8 @@ func (s *ticketService) AssignTicket(userObjectID primitive.ObjectID, role strin
 		return nil, errors.New("no se puede transferir un ticket resuelto hasta que sea reabierto")
 	}
 
-	roleLower := strings.ToLower(role)
-	if roleLower == "agent" || roleLower == "owner" || roleLower == "admin" {
-		if dbT.AssignedTo != nil && *dbT.AssignedTo != userObjectID {
-			return nil, errors.New("solo el agente asignado puede reasignar este ticket")
-		}
+	if isSupportRole(roleLower) && dbT.AssignedTo != nil && *dbT.AssignedTo != userObjectID {
+		return nil, errors.New("solo el agente asignado puede reasignar este ticket")
 	}
 
 	if dbT.AssignedTo != nil && *dbT.AssignedTo == agentObjectID {
@@ -701,143 +666,6 @@ func (s *ticketService) GetTags() ([]models.Tag, error) {
 	return tags, nil
 }
 
-func (s *ticketService) getTagMap() map[primitive.ObjectID]string {
-	tagMap := make(map[primitive.ObjectID]string)
-	tags, err := s.ticketRepo.GetAllTags()
-	if err == nil {
-		for _, t := range tags {
-			if len(t.Name) == 24 {
-				if _, err := primitive.ObjectIDFromHex(t.Name); err == nil {
-					continue
-				}
-			}
-			tagMap[t.ID] = t.Name
-		}
-	}
-	return tagMap
-}
-
-// OPTIMIZACIÓN: Se añaden diccionarios (caché) como parámetros para no castigar a MongoDB
-func (s *ticketService) populateAPITicket(dbT *models.DBTicket, tagMap map[primitive.ObjectID]string, userCache map[primitive.ObjectID]string, instCache map[primitive.ObjectID]string) *models.APITicket {
-	apiT := &models.APITicket{
-		ID:             dbT.ID.Hex(),
-		Title:          dbT.Title,
-		Description:    dbT.Body,
-		UserID:         "Usuario General",
-		Institution:    dbT.Institution.Hex(),
-		Priority:       "Media",
-		Status:         "abierto",
-		Tags:           []string{},
-		Attachments:    dbT.Attachments,
-		CreatedAt:      dbT.CreatedAt,
-		UpdatedAt:      dbT.UpdatedAt,
-		EditCount:      dbT.EditCount,
-		ClosedAt:       dbT.ClosedAt,
-		ResolvedAt:     dbT.ResolvedAt,
-		ReopenedAt:     dbT.ReopenedAt,
-		TransferReason:  dbT.TransferReason,
-		CloseRequested:  dbT.CloseRequested,
-		CloseRejectedAt: dbT.CloseRejectedAt,
-	}
-
-	if dbT.CloseRequestedBy != nil {
-		apiT.CloseRequestedBy = dbT.CloseRequestedBy.Hex()
-	}
-	if dbT.ResolvedBy != nil {
-		apiT.ResolvedBy = dbT.ResolvedBy.Hex()
-	}
-
-	tagsList := make([]string, 0, len(dbT.Tags))
-	for _, tagID := range dbT.Tags {
-		if name, ok := tagMap[tagID]; ok {
-			tagsList = append(tagsList, name)
-		} else {
-			tagsList = append(tagsList, tagID.Hex())
-		}
-	}
-	apiT.Tags = tagsList
-
-	if apiT.Tags == nil {
-		apiT.Tags = []string{}
-	}
-	if apiT.Attachments == nil {
-		apiT.Attachments = []string{}
-	}
-
-	if dbT.AssignedTo != nil {
-		apiT.AssignedTo = dbT.AssignedTo.Hex()
-	}
-
-	// OPTIMIZACIÓN: Resolver Usuario
-	if user, err := s.ticketRepo.FindUserByID(dbT.CreatedBy); err == nil {
-		fullName := strings.TrimSpace(fmt.Sprintf("%s %s", user.FirstName, user.LastName))
-		if fullName != "" {
-			apiT.UserID = fullName
-			apiT.CreatorName = fullName
-		} else {
-			apiT.UserID = user.Username
-			apiT.CreatorName = user.Username
-		}
-		apiT.CreatorEmail = user.Username
-	} else {
-		apiT.UserID = "Usuario General"
-		apiT.CreatorName = "Usuario General"
-	}
-
-	// OPTIMIZACIÓN: Resolver Institución con Caché
-	if cachedInst, ok := instCache[dbT.Institution]; ok {
-		apiT.Institution = cachedInst
-	} else {
-		if inst, err := s.ticketRepo.FindInstitutionByID(dbT.Institution); err == nil {
-			apiT.Institution = inst.Name
-			instCache[dbT.Institution] = inst.Name
-		}
-	}
-
-	// OPTIMIZACIÓN: Bypassear la Base de Datos para Prioridades usando el diccionario de Go
-	if name, ok := PriorityIDToName[dbT.PriorityID]; ok {
-		apiT.Priority = name
-	} else {
-		// Fallback extremo
-		dbPrio, err := s.ticketRepo.FindPriorityByID(dbT.PriorityID)
-		if err == nil {
-			apiT.Priority = dbPrio.Name
-		}
-	}
-
-	// Resolve state
-	if stateName, ok := StateIDToName[dbT.StateID]; ok {
-		apiT.Status = stateName
-	}
-
-	return apiT
-}
-
-func resolveSpecialization(spec string, tags []models.DBTag) string {
-	current := spec
-	for depth := 0; depth < 5; depth++ {
-		if current == "" {
-			break
-		}
-		if specObjID, err := primitive.ObjectIDFromHex(current); err == nil {
-			found := false
-			for _, tag := range tags {
-				if tag.ID == specObjID {
-					current = tag.Name
-					found = true
-					break
-				}
-			}
-			if !found {
-				break
-			}
-		} else {
-			break
-		}
-	}
-	return current
-}
-
 func (s *ticketService) ConfirmClose(userObjectID primitive.ObjectID, role string, ticketID primitive.ObjectID) (*models.APITicket, error) {
 	dbT, err := s.ticketRepo.GetTicketByID(ticketID)
 	if err != nil {
@@ -892,7 +720,6 @@ func (s *ticketService) RejectClose(userObjectID primitive.ObjectID, role string
 		return nil, errors.New("no se ha solicitado el cierre de este ticket")
 	}
 
-	// Cancelar propuesta de resolución y registrar timestamp para cooldown de 5 minutos
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	dbT.CloseRequested = false
 	dbT.CloseRequestedBy = nil
@@ -934,7 +761,6 @@ func (s *ticketService) ChangeTicketPriority(userObjectID primitive.ObjectID, ro
 		return nil, errors.New("no se puede cambiar la prioridad de un ticket resuelto hasta que sea reabierto")
 	}
 
-	normalized := strings.ToLower(newPriority)
 	var lookupKey string
 	switch strings.ToLower(newPriority) {
 	case "baja":
@@ -1071,8 +897,9 @@ func (s *ticketService) populateAPITicket(
 		ClosedAt:       dbT.ClosedAt,
 		ResolvedAt:     dbT.ResolvedAt,
 		ReopenedAt:     dbT.ReopenedAt,
-		TransferReason: dbT.TransferReason,
-		CloseRequested: dbT.CloseRequested,
+		TransferReason:  dbT.TransferReason,
+		CloseRequested:  dbT.CloseRequested,
+		CloseRejectedAt: dbT.CloseRejectedAt,
 	}
 
 	if dbT.CloseRequestedBy != nil {
