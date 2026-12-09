@@ -1,8 +1,8 @@
-import { Component, signal, computed, inject, OnInit } from '@angular/core';
-import { CommonModule } from '@angular/common';
+import { Component, DestroyRef, OnInit, computed, inject, signal } from '@angular/core';
+import { NgTemplateOutlet } from '@angular/common';
 import { FormsModule } from '@angular/forms';
-import { HttpClient, HttpHeaders } from '@angular/common/http';
-import { AuthService } from '../../../../core/services/auth.service';
+import { HttpClient } from '@angular/common/http';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
 export interface Faq {
   id: string;
@@ -20,55 +20,58 @@ interface CategoryNode {
   fullName: string;
   subcategories: CategoryNode[];
   faqs: Faq[];
-  isExpanded: boolean;
   totalCount: number;
+}
+
+interface FaqFormModel {
+  id: string;
+  label: string;
+  questions: string;
+  answers: string;
+  is_active: boolean;
+  tags: string[];
 }
 
 @Component({
   selector: 'app-knowledge-base',
   standalone: true,
-  imports: [CommonModule, FormsModule],
+  imports: [NgTemplateOutlet, FormsModule],
   template: `
     <div class="kb-container">
-      <!-- Upper Header Area -->
       <div class="kb-header-row">
         <div class="kb-header-left">
           <h2>Base de Conocimiento</h2>
         </div>
-        <button class="new-article-btn" (click)="openNewArticleModal()">
+        <button type="button" class="new-article-btn" (click)="openNewArticleModal()">
           <span class="material-icons">add</span>
           Nuevo artículo
         </button>
       </div>
 
-      <!-- Search Box -->
       <div class="search-row">
         <div class="search-input-wrapper">
           <span class="material-icons search-icon">search</span>
-          <input 
-            type="text" 
-            [ngModel]="searchQuery()" 
-            (ngModelChange)="onSearchQueryChange($event)"
+          <input
+            type="text"
+            [ngModel]="searchQuery()"
+            (ngModelChange)="searchQuery.set($event)"
             placeholder="Buscar por pregunta o etiqueta..."
           />
         </div>
       </div>
 
-      <!-- Content Grid -->
       <div class="kb-content-grid">
-        
-        <!-- Left Panel: Categories -->
         <div class="categories-panel">
           @if (searchQuery()) {
             <div class="search-results-header">
               <span class="results-title">Resultados de búsqueda</span>
               <span class="results-count">({{ filteredFaqs().length }} encontrados)</span>
             </div>
-            
+
             <div class="search-results-list">
               @for (faq of filteredFaqs(); track faq.id) {
-                <div 
-                  class="search-faq-item" 
+                <div
+                  class="search-faq-item"
                   [class.active]="selectedFaq()?.id === faq.id"
                   (click)="selectFaq(faq)"
                 >
@@ -88,34 +91,34 @@ interface CategoryNode {
           } @else {
             <span class="panel-section-title">CATEGORÍAS</span>
             <div class="categories-tree-container">
-              <ng-container *ngTemplateOutlet="categoryTemplate; context: { nodes: categoryTree(), depth: 0 }"></ng-container>
+              <ng-container
+                *ngTemplateOutlet="categoryTemplate; context: { nodes: categoryTree(), depth: 0 }"
+              ></ng-container>
             </div>
           }
         </div>
 
-        <!-- Right Panel: Article Details / Placeholder -->
         <div class="details-panel">
           @if (selectedFaq(); as faq) {
             <div class="article-details-card">
-              
-              <!-- Card Header -->
               <div class="article-header">
                 <h3>{{ faq.questions }}</h3>
                 <div class="article-actions">
-                  <!-- Edit Button -->
-                  <button class="edit-article-btn" (click)="openEditArticleModal(faq)">
+                  <button type="button" class="edit-article-btn" (click)="openEditArticleModal(faq)">
                     <span class="material-icons">edit</span>
                     Editar
                   </button>
-                  
-                  <!-- Close Details Button -->
-                  <button class="close-details-btn" (click)="closeDetails()" title="Cerrar detalle">
+                  <button
+                    type="button"
+                    class="close-details-btn"
+                    (click)="closeDetails()"
+                    title="Cerrar detalle"
+                  >
                     <span class="material-icons">close</span>
                   </button>
                 </div>
               </div>
 
-              <!-- Tags list -->
               @if (faq.tags && faq.tags.length > 0) {
                 <div class="article-tags-row">
                   <span class="material-icons tag-icon-prefix">local_offer</span>
@@ -125,52 +128,46 @@ interface CategoryNode {
                 </div>
               }
 
-              <!-- Divider -->
               <div class="article-divider"></div>
 
-              <!-- Article Content (Answer) -->
               <div class="article-content">
                 <p>{{ faq.answers }}</p>
               </div>
-
             </div>
           } @else {
-            <!-- Selection Placeholder -->
             <div class="empty-details-state">
               <span class="material-icons empty-icon">description</span>
               <p>Seleccioná una categoría o buscá un artículo</p>
             </div>
           }
         </div>
-
       </div>
     </div>
 
-    <!-- Recursive category tree template -->
     <ng-template #categoryTemplate let-nodes="nodes" let-depth="depth">
       @for (node of nodes; track node.fullName) {
         <div class="category-node" [style.padding-left.px]="depth * 12">
-          <div class="category-item-row" (click)="toggleNode(node)">
-            <span class="material-icons expand-arrow" [class.rotated]="node.isExpanded">
+          <div class="category-item-row" (click)="toggleNode(node.fullName)">
+            <span class="material-icons expand-arrow" [class.rotated]="isNodeExpanded(node.fullName)">
               chevron_right
             </span>
-            <span class="material-icons folder-icon" [class.open]="node.isExpanded">
-              {{ node.isExpanded ? 'folder_open' : 'folder' }}
+            <span class="material-icons folder-icon" [class.open]="isNodeExpanded(node.fullName)">
+              {{ isNodeExpanded(node.fullName) ? 'folder_open' : 'folder' }}
             </span>
             <span class="category-name-text">{{ node.name }}</span>
             <span class="category-count-badge">{{ node.totalCount }}</span>
           </div>
-          
-          @if (node.isExpanded) {
-            <!-- Render Nested Subcategories -->
+
+          @if (isNodeExpanded(node.fullName)) {
             @if (node.subcategories.length > 0) {
-              <ng-container *ngTemplateOutlet="categoryTemplate; context: { nodes: node.subcategories, depth: depth + 1 }"></ng-container>
+              <ng-container
+                *ngTemplateOutlet="categoryTemplate; context: { nodes: node.subcategories, depth: depth + 1 }"
+              ></ng-container>
             }
-            
-            <!-- Render FAQs under this specific node -->
+
             @for (faq of node.faqs; track faq.id) {
-              <div 
-                class="faq-leaf-row" 
+              <div
+                class="faq-leaf-row"
                 [class.active]="selectedFaq()?.id === faq.id"
                 [style.padding-left.px]="(depth + 1) * 12 + 16"
                 (click)="selectFaq(faq)"
@@ -184,28 +181,33 @@ interface CategoryNode {
       }
     </ng-template>
 
-    <!-- Modal Form (New / Edit Article) -->
     @if (showArticleModal()) {
       <div class="modal-overlay" (click)="closeArticleModal()">
         <div class="modal-dialog" (click)="$event.stopPropagation()">
           <div class="modal-header">
             <h3>{{ isEditMode() ? 'Editar Artículo' : 'Nuevo Artículo' }}</h3>
-            <button class="close-modal-btn" (click)="closeArticleModal()">
+            <button type="button" class="close-modal-btn" (click)="closeArticleModal()">
               <span class="material-icons">close</span>
             </button>
           </div>
 
           <form (submit)="saveArticle($event)">
             <div class="modal-body">
-              <!-- Category/Label Input -->
+              @if (modalError()) {
+                <div class="modal-error-banner">
+                  <span class="material-icons">error_outline</span>
+                  <span>{{ modalError() }}</span>
+                </div>
+              }
+
               <div class="form-group">
                 <label for="labelInput">Categoría / Tópico</label>
-                <input 
-                  type="text" 
-                  id="labelInput" 
+                <input
+                  type="text"
+                  id="labelInput"
                   name="label"
-                  [(ngModel)]="formModel.label" 
-                  placeholder="Ej: Acceso y Autenticación / Autenticación de dos factores" 
+                  [(ngModel)]="formModel.label"
+                  placeholder="Ej: Acceso y Autenticación / Autenticación de dos factores"
                   required
                   list="categorySuggestions"
                 />
@@ -217,46 +219,43 @@ interface CategoryNode {
                 <span class="help-text">Separá con "/" para crear subcategorías (ej: Categoría / Subcategoría)</span>
               </div>
 
-              <!-- Question Input -->
               <div class="form-group">
                 <label for="questionsInput">Pregunta (Título)</label>
-                <input 
-                  type="text" 
-                  id="questionsInput" 
+                <input
+                  type="text"
+                  id="questionsInput"
                   name="questions"
-                  [(ngModel)]="formModel.questions" 
-                  placeholder="Escribí la pregunta o título del artículo..." 
+                  [(ngModel)]="formModel.questions"
+                  placeholder="Escribí la pregunta o título del artículo..."
                   required
                 />
               </div>
 
-              <!-- Answer Textarea -->
               <div class="form-group">
                 <label for="answersInput">Respuesta detallada</label>
-                <textarea 
-                  id="answersInput" 
+                <textarea
+                  id="answersInput"
                   name="answers"
-                  [(ngModel)]="formModel.answers" 
-                  placeholder="Escribí la respuesta o instructivo detallado..." 
+                  [(ngModel)]="formModel.answers"
+                  placeholder="Escribí la respuesta o instructivo detallado..."
                   rows="6"
                   required
                 ></textarea>
               </div>
 
-              <!-- Tags Form Management -->
               <div class="form-group">
                 <label for="tagInput">Etiquetas</label>
                 <div class="tags-input-container">
-                  <input 
-                    type="text" 
-                    id="tagInput" 
-                    [(ngModel)]="tempTag" 
+                  <input
+                    type="text"
+                    id="tagInput"
+                    [(ngModel)]="tempTag"
                     name="tempTag"
-                    placeholder="Escribí una etiqueta y presioná Enter..." 
+                    placeholder="Escribí una etiqueta y presioná Enter..."
                     (keydown.enter)="addTag($event)"
                   />
                 </div>
-                
+
                 @if (formModel.tags.length > 0) {
                   <div class="modal-tags-list">
                     @for (tag of formModel.tags; track tag) {
@@ -339,10 +338,7 @@ interface CategoryNode {
       transform: translateY(0);
     }
 
-    /* Search Box styling */
-    .search-row {
-      width: 100%;
-    }
+    .search-row { width: 100%; }
 
     .search-input-wrapper {
       position: relative;
@@ -378,7 +374,6 @@ interface CategoryNode {
       box-shadow: 0 0 0 3px rgba(119, 194, 216, 0.15);
     }
 
-    /* Grid Layout */
     .kb-content-grid {
       display: grid;
       grid-template-columns: 320px 1fr;
@@ -387,7 +382,6 @@ interface CategoryNode {
       min-height: 480px;
     }
 
-    /* Left Panel: Categories styling */
     .categories-panel {
       background-color: var(--color-bg-primary);
       border: 1px solid var(--color-border);
@@ -414,7 +408,6 @@ interface CategoryNode {
       gap: 4px;
     }
 
-    /* Category tree row */
     .category-node {
       display: flex;
       flex-direction: column;
@@ -432,9 +425,7 @@ interface CategoryNode {
       user-select: none;
     }
 
-    .category-item-row:hover {
-      background-color: var(--color-bg-secondary);
-    }
+    .category-item-row:hover { background-color: var(--color-bg-secondary); }
 
     .expand-arrow {
       font-size: 18px;
@@ -443,9 +434,7 @@ interface CategoryNode {
       margin-right: 4px;
     }
 
-    .expand-arrow.rotated {
-      transform: rotate(90deg);
-    }
+    .expand-arrow.rotated { transform: rotate(90deg); }
 
     .folder-icon {
       font-size: 18px;
@@ -472,7 +461,6 @@ interface CategoryNode {
       margin-left: 8px;
     }
 
-    /* FAQ Leaf Item */
     .faq-leaf-row {
       display: flex;
       align-items: center;
@@ -483,13 +471,8 @@ interface CategoryNode {
       transition: all 0.15s ease;
     }
 
-    .faq-leaf-row:hover {
-      background-color: var(--color-bg-secondary);
-    }
-
-    .faq-leaf-row.active {
-      background-color: rgba(119, 194, 216, 0.12);
-    }
+    .faq-leaf-row:hover { background-color: var(--color-bg-secondary); }
+    .faq-leaf-row.active { background-color: rgba(119, 194, 216, 0.12); }
 
     .leaf-doc-icon {
       font-size: 16px;
@@ -518,7 +501,6 @@ interface CategoryNode {
       font-weight: 500;
     }
 
-    /* Flat Search Results List styling */
     .search-results-header {
       display: flex;
       justify-content: space-between;
@@ -556,13 +538,8 @@ interface CategoryNode {
       transition: all 0.15s ease;
     }
 
-    .search-faq-item:hover {
-      background-color: var(--color-bg-secondary);
-    }
-
-    .search-faq-item.active {
-      background-color: rgba(119, 194, 216, 0.12);
-    }
+    .search-faq-item:hover { background-color: var(--color-bg-secondary); }
+    .search-faq-item.active { background-color: rgba(119, 194, 216, 0.12); }
 
     .doc-icon {
       font-size: 18px;
@@ -570,9 +547,7 @@ interface CategoryNode {
       margin-top: 2px;
     }
 
-    .search-faq-item.active .doc-icon {
-      color: var(--color-accent-teal);
-    }
+    .search-faq-item.active .doc-icon { color: var(--color-accent-teal); }
 
     .search-faq-info {
       display: flex;
@@ -611,20 +586,10 @@ interface CategoryNode {
       gap: 8px;
     }
 
-    .empty-search-state .material-icons {
-      font-size: 32px;
-      opacity: 0.5;
-    }
+    .empty-search-state .material-icons { font-size: 32px; opacity: 0.5; }
+    .empty-search-state p { font-size: 12px; }
 
-    .empty-search-state p {
-      font-size: 12px;
-    }
-
-    /* Right Panel Details styling */
-    .details-panel {
-      flex: 1;
-      display: flex;
-    }
+    .details-panel { flex: 1; display: flex; }
 
     .empty-details-state {
       width: 100%;
@@ -651,7 +616,6 @@ interface CategoryNode {
       font-weight: 500;
     }
 
-    /* Article detail card */
     .article-details-card {
       width: 100%;
       background-color: var(--color-bg-primary);
@@ -683,6 +647,7 @@ interface CategoryNode {
       font-weight: 700;
       color: var(--color-text-primary);
       line-height: 1.4;
+      margin: 0;
     }
 
     .article-actions {
@@ -690,21 +655,6 @@ interface CategoryNode {
       align-items: center;
       gap: 12px;
       flex-shrink: 0;
-    }
-
-    .views-counter {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      font-family: var(--font-body);
-      font-size: 13px;
-      color: var(--color-text-muted);
-      margin-right: 4px;
-    }
-
-    .eye-icon {
-      font-size: 18px;
-      opacity: 0.7;
     }
 
     .edit-article-btn {
@@ -773,10 +723,7 @@ interface CategoryNode {
       border-radius: 12px;
     }
 
-    .article-divider {
-      height: 1px;
-      background-color: var(--color-border);
-    }
+    .article-divider { height: 1px; background-color: var(--color-border); }
 
     .article-content {
       font-family: var(--font-body);
@@ -786,7 +733,6 @@ interface CategoryNode {
       white-space: pre-wrap;
     }
 
-    /* Modal dialog styling */
     .modal-overlay {
       position: fixed;
       top: 0;
@@ -868,6 +814,19 @@ interface CategoryNode {
       overflow-y: auto;
     }
 
+    .modal-error-banner {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 12px;
+      border-radius: var(--radius-input);
+      background-color: #FDF2F2;
+      border: 1px solid #FAD2D2;
+      color: var(--color-error);
+      font-family: var(--font-body);
+      font-size: 13px;
+    }
+
     .form-group {
       display: flex;
       flex-direction: column;
@@ -905,14 +864,8 @@ interface CategoryNode {
       color: var(--color-text-muted);
     }
 
-    .tags-input-container {
-      display: flex;
-      gap: 8px;
-    }
-
-    .tags-input-container input {
-      flex: 1;
-    }
+    .tags-input-container { display: flex; gap: 8px; }
+    .tags-input-container input { flex: 1; }
 
     .modal-tags-list {
       display: flex;
@@ -1011,84 +964,60 @@ interface CategoryNode {
   `]
 })
 export class KnowledgeBaseComponent implements OnInit {
-  private http = inject(HttpClient);
-  private authService = inject(AuthService);
+  private readonly http = inject(HttpClient);
+  private readonly destroyRef = inject(DestroyRef);
 
   faqs = signal<Faq[]>([]);
   selectedFaq = signal<Faq | null>(null);
-  searchQuery = signal<string>('');
+  searchQuery = signal('');
+  expandedPaths = signal<Set<string>>(new Set());
 
-  // Tree computation
-  categoryTree = computed<CategoryNode[]>(() => {
-    return this.buildCategoryTree(this.faqs());
-  });
+  showArticleModal = signal(false);
+  isEditMode = signal(false);
+  isSubmitting = signal(false);
+  modalError = signal<string | null>(null);
 
-  // Flat list of categories for autocomplete input
-  flatCategoryNames = computed<string[]>(() => {
-    const labels = this.faqs().map(f => f.label);
-    return [...new Set(labels)];
-  });
+  formModel: FaqFormModel = this.createEmptyForm();
+  tempTag = '';
 
-  // Search filter
+  categoryTree = computed<CategoryNode[]>(() => this.buildCategoryTree(this.faqs()));
+
+  flatCategoryNames = computed<string[]>(() => [...new Set(this.faqs().map(f => f.label))]);
+
   filteredFaqs = computed<Faq[]>(() => {
     const query = this.searchQuery().toLowerCase().trim();
-    const all = this.faqs();
     if (!query) return [];
 
-    return all.filter(faq => {
+    return this.faqs().filter(faq => {
       const matchQuestion = faq.questions.toLowerCase().includes(query);
       const matchAnswer = faq.answers.toLowerCase().includes(query);
       const matchLabel = faq.label.toLowerCase().includes(query);
-      const matchTags = faq.tags && faq.tags.some(tag => tag.toLowerCase().includes(query));
+      const matchTags = !!faq.tags?.some(tag => tag.toLowerCase().includes(query));
       return matchQuestion || matchAnswer || matchLabel || matchTags;
     });
   });
-
-  // Form & Modals state
-  showArticleModal = signal<boolean>(false);
-  isEditMode = signal<boolean>(false);
-  isSubmitting = signal<boolean>(false);
-
-  formModel = {
-    id: '',
-    label: '',
-    questions: '',
-    answers: '',
-    is_active: true,
-    tags: [] as string[]
-  };
-  tempTag = '';
-
-  // Seed for views counts
-  private viewsSeed: Record<string, number> = {};
 
   ngOnInit(): void {
     this.loadFaqs();
   }
 
   loadFaqs(): void {
-    const token = sessionStorage.getItem('hsi_token');
-    const headers = new HttpHeaders().set('Authorization', `Bearer ${token}`);
+    this.http
+      .get<Faq[]>('/api/faqs')
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: data => {
+          const list = data || [];
+          this.faqs.set(list);
 
-    this.http.get<Faq[]>('/api/faqs', { headers }).subscribe({
-      next: (data) => {
-        this.faqs.set(data);
-        
-        // Re-establish active details selection if it existed
-        const currentActive = this.selectedFaq();
-        if (currentActive) {
-          const fresh = data.find(f => f.id === currentActive.id);
-          this.selectedFaq.set(fresh || null);
-        }
-      },
-      error: (err) => {
-        console.error('Error al cargar las FAQs:', err);
-      }
-    });
-  }
-
-  onSearchQueryChange(query: string): void {
-    this.searchQuery.set(query);
+          const currentActive = this.selectedFaq();
+          if (currentActive) {
+            const fresh = list.find(f => f.id === currentActive.id);
+            this.selectedFaq.set(fresh || null);
+          }
+        },
+        error: err => console.error('Error al cargar las FAQs:', err)
+      });
   }
 
   selectFaq(faq: Faq): void {
@@ -1099,86 +1028,33 @@ export class KnowledgeBaseComponent implements OnInit {
     this.selectedFaq.set(null);
   }
 
-  toggleNode(node: CategoryNode): void {
-    node.isExpanded = !node.isExpanded;
+  isNodeExpanded(fullName: string): boolean {
+    return this.expandedPaths().has(fullName);
   }
 
-  // Views counter helper
-  getMockViews(id: string): number {
-    if (!this.viewsSeed[id]) {
-      // Seed a number between 15 and 99
-      this.viewsSeed[id] = Math.floor(Math.random() * 85) + 15;
-    }
-    return this.viewsSeed[id];
-  }
-
-  // Categories tree parser
-  private buildCategoryTree(faqs: Faq[]): CategoryNode[] {
-    const root: CategoryNode[] = [];
-
-    faqs.forEach(faq => {
-      const parts = faq.label.split('/').map(s => s.trim()).filter(Boolean);
-      if (parts.length === 0) return;
-
-      let currentLevel = root;
-      let pathAccumulator = '';
-
-      parts.forEach((part, index) => {
-        pathAccumulator = pathAccumulator ? `${pathAccumulator} / ${part}` : part;
-        const isLast = index === parts.length - 1;
-
-        let node = currentLevel.find(n => n.name === part);
-        if (!node) {
-          node = {
-            name: part,
-            fullName: pathAccumulator,
-            subcategories: [],
-            faqs: [],
-            isExpanded: false,
-            totalCount: 0
-          };
-          currentLevel.push(node);
-        }
-
-        if (isLast) {
-          node.faqs.push(faq);
-        }
-
-        currentLevel = node.subcategories;
-      });
+  toggleNode(fullName: string): void {
+    this.expandedPaths.update(prev => {
+      const next = new Set(prev);
+      if (next.has(fullName)) {
+        next.delete(fullName);
+      } else {
+        next.add(fullName);
+      }
+      return next;
     });
-
-    const calculateCounts = (nodes: CategoryNode[]): number => {
-      let count = 0;
-      nodes.forEach(node => {
-        const subCount = calculateCounts(node.subcategories);
-        node.totalCount = node.faqs.length + subCount;
-        count += node.totalCount;
-      });
-      return count;
-    };
-    
-    calculateCounts(root);
-    return root;
   }
 
-  // Form Modals Handling
   openNewArticleModal(): void {
     this.isEditMode.set(false);
+    this.modalError.set(null);
     this.tempTag = '';
-    this.formModel = {
-      id: '',
-      label: '',
-      questions: '',
-      answers: '',
-      is_active: true,
-      tags: []
-    };
+    this.formModel = this.createEmptyForm();
     this.showArticleModal.set(true);
   }
 
   openEditArticleModal(faq: Faq): void {
     this.isEditMode.set(true);
+    this.modalError.set(null);
     this.tempTag = '';
     this.formModel = {
       id: faq.id,
@@ -1193,9 +1069,9 @@ export class KnowledgeBaseComponent implements OnInit {
 
   closeArticleModal(): void {
     this.showArticleModal.set(false);
+    this.modalError.set(null);
   }
 
-  // Tags input action
   addTag(event: Event): void {
     event.preventDefault();
     const tag = this.tempTag.trim();
@@ -1209,18 +1085,15 @@ export class KnowledgeBaseComponent implements OnInit {
     this.formModel.tags = this.formModel.tags.filter(t => t !== tag);
   }
 
-  // Save changes handler
   saveArticle(event: Event): void {
     event.preventDefault();
     if (this.isSubmitting()) return;
 
-    // Validate inputs
     const label = this.formModel.label.trim();
     const questions = this.formModel.questions.trim();
     const answers = this.formModel.answers.trim();
     if (!label || !questions || !answers) return;
 
-    // Handle any unfinished tag input
     const trailingTag = this.tempTag.trim();
     if (trailingTag && !this.formModel.tags.includes(trailingTag)) {
       this.formModel.tags.push(trailingTag);
@@ -1228,9 +1101,7 @@ export class KnowledgeBaseComponent implements OnInit {
     }
 
     this.isSubmitting.set(true);
-
-    const token = sessionStorage.getItem('hsi_token');
-    const headers = new HttpHeaders().set('Authorization', `Bearer ${token}`);
+    this.modalError.set(null);
 
     const payload = {
       label,
@@ -1240,38 +1111,74 @@ export class KnowledgeBaseComponent implements OnInit {
       tags: this.formModel.tags
     };
 
-    if (this.isEditMode()) {
-      // Edit mode (PUT)
-      this.http.put<Faq>(`/api/faqs/${this.formModel.id}`, payload, { headers }).subscribe({
-        next: (updatedFaq) => {
-          this.isSubmitting.set(false);
-          this.showArticleModal.set(false);
-          this.loadFaqs();
-          // Immediately select updated FAQ
-          this.selectedFaq.set(updatedFaq);
-        },
-        error: (err) => {
-          this.isSubmitting.set(false);
-          console.error('Error al guardar artículo:', err);
-          alert('Hubo un error al guardar el artículo. Por favor, intentá de nuevo.');
+    const request$ = this.isEditMode()
+      ? this.http.put<Faq>(`/api/faqs/${this.formModel.id}`, payload)
+      : this.http.post<Faq>('/api/faqs', payload);
+
+    request$.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+      next: savedFaq => {
+        this.isSubmitting.set(false);
+        this.showArticleModal.set(false);
+        this.selectedFaq.set(savedFaq);
+        this.loadFaqs();
+      },
+      error: err => {
+        this.isSubmitting.set(false);
+        console.error('Error al guardar artículo:', err);
+        this.modalError.set('Hubo un error al guardar el artículo. Por favor, intentá de nuevo.');
+      }
+    });
+  }
+
+  private createEmptyForm(): FaqFormModel {
+    return {
+      id: '',
+      label: '',
+      questions: '',
+      answers: '',
+      is_active: true,
+      tags: []
+    };
+  }
+
+  private buildCategoryTree(faqs: Faq[]): CategoryNode[] {
+    const root: CategoryNode[] = [];
+
+    for (const faq of faqs) {
+      const parts = faq.label.split('/').map(s => s.trim()).filter(Boolean);
+      if (parts.length === 0) continue;
+
+      let currentLevel = root;
+      let pathAccumulator = '';
+
+      parts.forEach((part, index) => {
+        pathAccumulator = pathAccumulator ? `${pathAccumulator} / ${part}` : part;
+        let node = currentLevel.find(n => n.name === part);
+        if (!node) {
+          node = {
+            name: part,
+            fullName: pathAccumulator,
+            subcategories: [],
+            faqs: [],
+            totalCount: 0
+          };
+          currentLevel.push(node);
         }
-      });
-    } else {
-      // New mode (POST)
-      this.http.post<Faq>('/api/faqs', payload, { headers }).subscribe({
-        next: (newFaq) => {
-          this.isSubmitting.set(false);
-          this.showArticleModal.set(false);
-          this.loadFaqs();
-          // Immediately select new FAQ
-          this.selectedFaq.set(newFaq);
-        },
-        error: (err) => {
-          this.isSubmitting.set(false);
-          console.error('Error al crear artículo:', err);
-          alert('Hubo un error al crear el artículo. Por favor, intentá de nuevo.');
+
+        if (index === parts.length - 1) {
+          node.faqs.push(faq);
         }
+        currentLevel = node.subcategories;
       });
     }
+
+    const calculateCounts = (nodes: CategoryNode[]): number =>
+      nodes.reduce((total, node) => {
+        node.totalCount = node.faqs.length + calculateCounts(node.subcategories);
+        return total + node.totalCount;
+      }, 0);
+
+    calculateCounts(root);
+    return root;
   }
 }

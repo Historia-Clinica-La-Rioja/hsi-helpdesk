@@ -1,28 +1,47 @@
-
-import { Component, Input, Output, EventEmitter, inject, signal, computed, effect, OnInit, DestroyRef, ViewChild, ElementRef } from '@angular/core';
+import {
+  Component,
+  Output,
+  EventEmitter,
+  inject,
+  signal,
+  computed,
+  effect,
+  OnInit,
+  DestroyRef,
+  ViewChild,
+  ElementRef
+} from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule, ReactiveFormsModule, FormBuilder, FormGroup, Validators } from '@angular/forms';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { MatAutocompleteModule } from '@angular/material/autocomplete';
 import { MatChipsModule } from '@angular/material/chips';
 import { MatIconModule } from '@angular/material/icon';
-import { TicketService, Ticket, TicketMessage } from '../../../../core/services/ticket.service';
-import { AuthService } from '../../../../core/services/auth.service';
-import { HttpClient, HttpHeaders } from '@angular/common/http';
-import { interval, Subscription } from 'rxjs';
 import { ActivatedRoute, Router } from '@angular/router';
-import { Faq } from '../knowledge-base/knowledge-base.component';
+import { interval } from 'rxjs';
+import {
+  TicketService,
+  Ticket,
+  TicketMessage,
+  AgentSummary,
+  TagOption,
+  InstitutionOption,
+  PriorityOption
+} from '../../../../core/services/ticket.service';
+import { AuthService } from '../../../../core/services/auth.service';
+import { TransferTicketModalComponent } from './modals/transfer-ticket-modal.component';
+import { KbShortcutModalComponent } from './modals/kb-shortcut-modal.component';
 
-export interface Institution {
-  _id: string;
-  id: number;
-  name: string;
-  email: string;
-}
+type ViewMode = 'create' | 'list' | 'detail' | 'archived';
+type StatusFilter = 'todos' | 'abierto' | 'en_progreso' | 'reabierto' | 'transferido' | 'resuelto';
+type UserSortOption = 'recent' | 'oldest' | 'priority' | 'alphabetical';
 
-export interface Priority {
-  id: string;
-  name: string;
-}
+const PRIORITY_WEIGHTS: Record<string, number> = {
+  Crítica: 4,
+  Alta: 3,
+  Media: 2,
+  Baja: 1
+};
 
 @Component({
   selector: 'app-tickets-tab',
@@ -33,7 +52,9 @@ export interface Priority {
     ReactiveFormsModule,
     MatAutocompleteModule,
     MatChipsModule,
-    MatIconModule
+    MatIconModule,
+    TransferTicketModalComponent,
+    KbShortcutModalComponent
   ],
   template: `
     <div class="tickets-container">
@@ -53,19 +74,18 @@ export interface Priority {
             <div class="form-columns">
               <!-- Left Column -->
               <div class="form-col">
-                <!-- Title -->
                 <div class="form-group">
-                  <div class="label-row" style="display: flex; justify-content: space-between; align-items: center;">
+                  <div class="label-row">
                     <label>Título del error o solicitud *</label>
-                    <span class="char-counter" style="font-size: 11px; color: #90A4AE;">
+                    <span class="char-counter">
                       {{ ticketForm.get('title')?.value?.length || 0 }}/100
                     </span>
                   </div>
                   <div class="input-container">
                     <span class="material-icons input-icon">title</span>
-                    <input 
-                      type="text" 
-                      formControlName="title" 
+                    <input
+                      type="text"
+                      formControlName="title"
                       maxlength="100"
                       placeholder="Ej: Error al firmar documento / cargar Historia Clínica"
                     />
@@ -81,14 +101,13 @@ export interface Priority {
                   }
                 </div>
 
-                <!-- Email -->
                 <div class="form-group">
                   <label>Email institucional *</label>
                   <div class="input-container">
                     <span class="material-icons input-icon">email</span>
-                    <input 
-                      type="email" 
-                      formControlName="email" 
+                    <input
+                      type="email"
+                      formControlName="email"
                       placeholder="usuario@salud.larioja.gob.ar"
                     />
                   </div>
@@ -97,20 +116,19 @@ export interface Priority {
                   }
                 </div>
 
-                <!-- Institution -->
                 <div class="form-group">
                   <label>Institución *</label>
                   <div class="input-container">
                     <span class="material-icons input-icon">search</span>
-                    <input 
-                      type="text" 
-                      formControlName="institution" 
+                    <input
+                      type="text"
+                      formControlName="institution"
                       placeholder="Buscá tu institución..."
                       [matAutocomplete]="auto"
                       (input)="onInstitutionInput($event)"
                     />
                     <mat-autocomplete #auto="matAutocomplete" (optionSelected)="onInstitutionSelect($event.option.value)">
-                      @for (inst of filteredInstitutions(); track inst._id) {
+                      @for (inst of filteredInstitutions(); track inst.name) {
                         <mat-option [value]="inst.name">{{ inst.name }}</mat-option>
                       }
                     </mat-autocomplete>
@@ -120,13 +138,12 @@ export interface Priority {
                   }
                 </div>
 
-                <!-- Priority -->
                 <div class="form-group">
                   <label>Prioridad *</label>
                   <div class="priority-chips-row">
                     @for (prio of priorities(); track prio.id) {
-                      <button 
-                        type="button" 
+                      <button
+                        type="button"
                         class="priority-chip"
                         [ngClass]="getPriorityChipClass(prio.name)"
                         [class.active]="selectedPriority() === prio.name"
@@ -141,10 +158,9 @@ export interface Priority {
 
               <!-- Right Column -->
               <div class="form-col">
-                <!-- Description -->
                 <div class="form-group">
                   <label>Descripción del error o solicitud *</label>
-                  <textarea 
+                  <textarea
                     formControlName="description"
                     placeholder="Describí el error o solicitud con el mayor detalle posible. Podés incluir pasos para reproducirlo, mensaje de error exacto, etc."
                   ></textarea>
@@ -153,16 +169,20 @@ export interface Priority {
                   }
                 </div>
 
-                <!-- Tags -->
                 <div class="form-group">
                   <div class="label-with-tooltip">
                     <label>Etiquetas</label>
-                    <span class="material-icons info-icon" [title]="'Las etiquetas son definidas por el administrador del sistema y ayudan a clasificar tu consulta'">info</span>
+                    <span
+                      class="material-icons info-icon"
+                      title="Las etiquetas son definidas por el administrador del sistema y ayudan a clasificar tu consulta"
+                    >
+                      info
+                    </span>
                   </div>
-                  
+
                   <mat-chip-listbox multiple class="tags-chip-list">
                     @for (tag of systemTags(); track tag.id) {
-                      <mat-chip-option 
+                      <mat-chip-option
                         [selected]="selectedTags().includes(tag.id)"
                         [disabled]="!selectedTags().includes(tag.id) && selectedTags().length >= 5"
                         (selectionChange)="toggleTag(tag.id, $event.selected)"
@@ -172,18 +192,18 @@ export interface Priority {
                     }
                   </mat-chip-listbox>
                   @if (selectedTags().length === 0) {
-                    <span class="error-text" style="display: block; margin-top: 4px;">Debes seleccionar al menos 1 etiqueta</span>
+                    <span class="error-text tag-error">Debes seleccionar al menos 1 etiqueta</span>
                   } @else if (selectedTags().length >= 5) {
-                    <span class="error-text" style="display: block; margin-top: 4px;">Máximo 5 etiquetas permitidas</span>
+                    <span class="error-text tag-error">Máximo 5 etiquetas permitidas</span>
                   }
                 </div>
               </div>
             </div>
 
-            <!-- Bottom Area: File Attachment zone -->
+            <!-- File Attachment Zone -->
             <div class="form-group full-width">
               <label>Adjuntar archivos</label>
-              <div 
+              <div
                 class="drag-drop-zone"
                 [class.drag-over]="isDragOver()"
                 (dragover)="onDragOver($event)"
@@ -191,10 +211,10 @@ export interface Priority {
                 (drop)="onDrop($event)"
                 (click)="fileInput.click()"
               >
-                <input 
-                  type="file" 
-                  #fileInput 
-                  style="display: none;" 
+                <input
+                  type="file"
+                  #fileInput
+                  class="hidden-file-input"
                   multiple
                   (change)="onFileSelected($event)"
                 />
@@ -211,19 +231,12 @@ export interface Priority {
 
             <div class="separator"></div>
 
-            <!-- Form Actions -->
             <div class="form-actions">
-              <button 
-                type="button" 
-                class="cancel-btn" 
-                (click)="onCancel()"
-                [disabled]="isSubmitting()"
-              >
+              <button type="button" class="cancel-btn" (click)="onCancel()" [disabled]="isSubmitting()">
                 Cancelar
               </button>
-              
-              <button 
-                type="submit" 
+              <button
+                type="submit"
                 class="send-btn"
                 [disabled]="isSubmitting() || ticketForm.invalid || selectedTags().length < 1 || selectedTags().length > 5"
               >
@@ -237,25 +250,29 @@ export interface Priority {
           </form>
         </div>
       } @else if (innerViewMode() === 'list' || innerViewMode() === 'archived') {
-        <!-- List View (Mis Tickets / Tickets de Soporte) -->
+        <!-- List / Archived View -->
         <div class="ticket-history-card">
           <div class="history-header">
-            <h2>{{ innerViewMode() === 'archived' ? 'Tickets Archivados' : (currentUserRole() === 'user' ? 'Mis tickets' : 'Panel de Agente') }}</h2>
-            @if (currentUserRole() === 'user' && innerViewMode() !== 'archived') {
+            <h2>
+              {{
+                innerViewMode() === 'archived'
+                  ? 'Tickets Archivados'
+                  : (isUserRole() ? 'Mis tickets' : 'Panel de Agente')
+              }}
+            </h2>
+            @if (isUserRole() && innerViewMode() !== 'archived') {
               <button class="new-ticket-btn" (click)="setViewMode('create')">
                 + Nuevo ticket
               </button>
             }
           </div>
 
-          @if (currentUserRole() === 'user') {
-            <!-- User Search & Filters Section -->
+          @if (isUserRole()) {
             <div class="user-filters-container">
-              <!-- Search bar -->
               <div class="user-search-bar">
                 <span class="material-icons search-icon">search</span>
-                <input 
-                  type="text" 
+                <input
+                  type="text"
                   placeholder="Buscar tus tickets por palabra clave en el título..."
                   (input)="onSearchInput($event)"
                   [value]="searchQuery()"
@@ -267,9 +284,7 @@ export interface Priority {
                 }
               </div>
 
-              <!-- Filter Controls Row -->
               <div class="user-filter-controls">
-                <!-- Dropdown for Sorting -->
                 <div class="filter-group">
                   <label for="user-sort-select">Ordenar por</label>
                   <div class="select-wrapper">
@@ -282,13 +297,16 @@ export interface Priority {
                   </div>
                 </div>
 
-                <!-- Dropdown for Status -->
                 @if (innerViewMode() !== 'archived') {
                   <div class="filter-group">
                     <label for="user-status-select">Estado</label>
                     <div class="select-wrapper">
                       <span class="material-icons select-icon">filter_alt</span>
-                      <select id="user-status-select" [ngModel]="userStatusFilter()" (ngModelChange)="userStatusFilter.set($event)">
+                      <select
+                        id="user-status-select"
+                        [ngModel]="userStatusFilter()"
+                        (ngModelChange)="userStatusFilter.set($event)"
+                      >
                         <option value="all">Todos los estados</option>
                         <option value="open">Abiertos</option>
                         <option value="in_progress">En progreso</option>
@@ -298,12 +316,15 @@ export interface Priority {
                   </div>
                 }
 
-                <!-- Dropdown for Tags -->
                 <div class="filter-group">
                   <label for="user-tag-select">Etiqueta</label>
                   <div class="select-wrapper">
                     <span class="material-icons select-icon">label</span>
-                    <select id="user-tag-select" [ngModel]="userTagFilter()" (ngModelChange)="userTagFilter.set($event)">
+                    <select
+                      id="user-tag-select"
+                      [ngModel]="userTagFilter()"
+                      (ngModelChange)="userTagFilter.set($event)"
+                    >
                       <option value="all">Todas las etiquetas</option>
                       @for (tag of userTags(); track tag) {
                         <option [value]="tag">{{ tag }}</option>
@@ -312,7 +333,6 @@ export interface Priority {
                   </div>
                 </div>
 
-                <!-- Clear Filters button -->
                 @if (hasActiveUserFilters()) {
                   <button class="clear-filters-btn" (click)="clearUserFilters()">
                     <span class="material-icons">filter_alt_off</span>
@@ -323,101 +343,73 @@ export interface Priority {
             </div>
           }
 
-          @if (currentUserRole() !== 'user' && innerViewMode() !== 'archived') {
-            <!-- 6 Stat Cards -->
+          @if (!isUserRole() && innerViewMode() !== 'archived') {
             <div class="agent-stats-row">
-              <div class="stat-card total" (click)="setStatusFilter('todos')" style="cursor: pointer;">
+              <div class="stat-card total" (click)="setStatusFilter('todos')">
                 <span class="stat-label">Total</span>
                 <span class="stat-value">{{ statsTotal() }}</span>
               </div>
-              <div class="stat-card abiertos" (click)="setStatusFilter('abierto')" style="cursor: pointer;">
+              <div class="stat-card abiertos" (click)="setStatusFilter('abierto')">
                 <span class="stat-label">Abiertos</span>
                 <span class="stat-value">{{ statsAbiertos() }}</span>
               </div>
-              <div class="stat-card progreso" (click)="setStatusFilter('en_progreso')" style="cursor: pointer;">
+              <div class="stat-card progreso" (click)="setStatusFilter('en_progreso')">
                 <span class="stat-label">En progreso</span>
                 <span class="stat-value">{{ statsProgreso() }}</span>
               </div>
-              <div class="stat-card reabiertos" (click)="setStatusFilter('reabierto')" style="cursor: pointer;">
+              <div class="stat-card reabiertos" (click)="setStatusFilter('reabierto')">
                 <span class="stat-label">Reabiertos</span>
                 <span class="stat-value">{{ statsReabiertos() }}</span>
               </div>
-              <div class="stat-card transferidos" (click)="setStatusFilter('transferido')" style="cursor: pointer;">
+              <div class="stat-card transferidos" (click)="setStatusFilter('transferido')">
                 <span class="stat-label">Transferidos</span>
                 <span class="stat-value">{{ statsTransferidos() }}</span>
               </div>
-              <div class="stat-card resueltos" (click)="setStatusFilter('resuelto')" style="cursor: pointer;">
+              <div class="stat-card resueltos" (click)="setStatusFilter('resuelto')">
                 <span class="stat-label">Resueltos</span>
                 <span class="stat-value">{{ statsResueltos() }}</span>
               </div>
             </div>
 
-            <!-- Agent Filter Tabs & Search Bar -->
             <div class="agent-tabs-container">
-              <!-- Search input -->
               <div class="agent-search-bar">
                 <span class="material-icons search-icon">search</span>
-                <input 
-                  type="text" 
+                <input
+                  type="text"
                   placeholder="Buscar por usuario, institución o ID..."
+                  [value]="searchQuery()"
                   (input)="onSearchInput($event)"
                 />
               </div>
 
-              <!-- Filter funnel icon -->
-              <span class="material-icons" style="color: #90A4AE; font-size: 20px; flex-shrink: 0; margin-left: 4px;">filter_alt</span>
+              <span class="material-icons funnel-icon">filter_alt</span>
 
-              <!-- Horizontal pills -->
               <div class="agent-tabs">
-                <button 
-                  class="agent-tab-btn" 
-                  [class.active]="selectedStatusFilter() === 'todos'"
-                  (click)="setStatusFilter('todos')"
-                >
+                <button class="agent-tab-btn" [class.active]="selectedStatusFilter() === 'todos'" (click)="setStatusFilter('todos')">
                   Todos
                 </button>
-                <button 
-                  class="agent-tab-btn" 
-                  [class.active]="selectedStatusFilter() === 'abierto'"
-                  (click)="setStatusFilter('abierto')"
-                >
+                <button class="agent-tab-btn" [class.active]="selectedStatusFilter() === 'abierto'" (click)="setStatusFilter('abierto')">
                   Abierto
                 </button>
-                <button 
-                  class="agent-tab-btn" 
-                  [class.active]="selectedStatusFilter() === 'en_progreso'"
-                  (click)="setStatusFilter('en_progreso')"
-                >
+                <button class="agent-tab-btn" [class.active]="selectedStatusFilter() === 'en_progreso'" (click)="setStatusFilter('en_progreso')">
                   En progreso
                 </button>
-                <button 
-                  class="agent-tab-btn" 
-                  [class.active]="selectedStatusFilter() === 'reabierto'"
-                  (click)="setStatusFilter('reabierto')"
-                >
+                <button class="agent-tab-btn" [class.active]="selectedStatusFilter() === 'reabierto'" (click)="setStatusFilter('reabierto')">
                   Reabierto
                 </button>
-                <button 
-                  class="agent-tab-btn" 
-                  [class.active]="selectedStatusFilter() === 'transferido'"
-                  (click)="setStatusFilter('transferido')"
-                >
+                <button class="agent-tab-btn" [class.active]="selectedStatusFilter() === 'transferido'" (click)="setStatusFilter('transferido')">
                   Transferido
                 </button>
-                <button 
-                  class="agent-tab-btn" 
-                  [class.active]="selectedStatusFilter() === 'resuelto'"
-                  (click)="setStatusFilter('resuelto')"
-                >
+                <button class="agent-tab-btn" [class.active]="selectedStatusFilter() === 'resuelto'" (click)="setStatusFilter('resuelto')">
                   Resuelto
                 </button>
               </div>
             </div>
           }
-          
+
           <div class="separator"></div>
 
-          <div class="tickets-list" [class.agent-list]="currentUserRole() !== 'user' && innerViewMode() !== 'archived'">
+          <div class="tickets-list" [class.agent-list]="!isUserRole() && innerViewMode() !== 'archived'">
             @if (ticketsList().length === 0) {
               <div class="empty-state">
                 <span class="material-icons">{{ innerViewMode() === 'archived' ? 'archive' : 'confirmation_number' }}</span>
@@ -425,7 +417,7 @@ export interface Priority {
                   @if (innerViewMode() === 'archived') {
                     No se encontraron tickets archivados.
                   } @else {
-                    {{ currentUserRole() === 'user' ? 'Aún no tenés tickets enviados.' : 'No se encontraron tickets de soporte.' }}
+                    {{ isUserRole() ? 'Aún no tenés tickets enviados.' : 'No se encontraron tickets de soporte.' }}
                   }
                 </p>
               </div>
@@ -435,149 +427,127 @@ export interface Priority {
                   <div class="item-avatar">
                     {{ getTicketUserInitials(ticket.user_id) }}
                   </div>
-                  
+
                   <div class="item-content">
-                    <div class="item-top-row" style="display: flex; align-items: center; justify-content: space-between; gap: 16px; width: 100%;">
-                      <!-- Left elements: Person Info (or Title if User) -> Institution -> Priority -> Date -->
-                      <div class="top-row-left" style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; color: var(--color-text-muted); font-size: 12px;">
-                        <span class="user-display-name" style="font-weight: 700; font-size: 15px; color: var(--color-text-primary); margin-right: 4px;">
-                          {{ currentUserRole() === 'user' ? ticket.title : getTicketUserFirstName(ticket.user_id) }}
+                    <div class="item-top-row">
+                      <div class="top-row-left">
+                        <span class="user-display-name">
+                          {{ isUserRole() ? ticket.title : getTicketUserFirstName(ticket.user_id) }}
                         </span>
-                        <span class="institution-name-card" style="font-weight: 500;">{{ ticket.institution }}</span>
-                        <span class="separator-dot" style="color: var(--color-border); margin: 0 2px;">•</span>
-                        <!-- Priority Badge -->
+                        <span class="institution-name-card">{{ ticket.institution }}</span>
+                        <span class="separator-dot">•</span>
                         <span class="card-priority-dot-indicator" [ngClass]="getPriorityClass(ticket.priority)">
                           <span class="priority-bullet">•</span>
                           <span>{{ ticket.priority }}</span>
                         </span>
-                        <span class="separator-dot" style="color: var(--color-border); margin: 0 2px;">•</span>
-                        <span class="card-date-timestamp" style="font-weight: 500;">{{ ticket.created_at | date:'dd/MM/yyyy HH:mm' }}</span>
+                        <span class="separator-dot">•</span>
+                        <span class="card-date-timestamp">{{ ticket.created_at | date:'dd/MM/yyyy HH:mm' }}</span>
                       </div>
 
-                      <!-- Right elements: State Badges -> Nuevo Badge -> Time Elapsed -->
-                      <div class="top-row-right" style="display: flex; align-items: center; gap: 8px; flex-shrink: 0;">
-                        <!-- Unread Response Badge -->
+                      <div class="top-row-right">
                         @if (hasUnreadResponse(ticket)) {
                           <span class="status-badge unread-response-badge" title="Nueva respuesta">
-                            <span class="material-icons" style="font-size: 12px; vertical-align: middle;">chat</span>
+                            <span class="material-icons icon-xs">chat</span>
                           </span>
                         }
 
-                        <!-- Status Badges -->
                         <span class="status-badge" [ngClass]="ticket.status">
                           {{ getStatusLabel(ticket.status) }}
                         </span>
                         @if (ticket.status === 'transferido' || ticket.status === 'reabierto') {
-                          <span class="status-badge en_progreso">
-                            En progreso
-                          </span>
+                          <span class="status-badge en_progreso">En progreso</span>
                         }
 
-                        <!-- Nuevo Badge -->
-                        @if (currentUserRole() !== 'user' && isTicketNew(ticket)) {
+                        @if (!isUserRole() && isTicketNew(ticket)) {
                           <span class="new-ticket-badge">Nuevo</span>
                         }
 
-                        <!-- Elapsed Time Pill -->
                         <span class="time-elapsed-pill">{{ getElapsedText(ticket.created_at) }}</span>
 
-                        <!-- Archive/Unarchive Action Button -->
-                        @if (ticket.status === 'resuelto' && (currentUserRole() === 'user' || ticket.assigned_to === currentUserId())) {
-                          @if (isTicketArchived(ticket.id)) {
-                            <button 
+                        @if (ticket.status === 'resuelto' && (isUserRole() || ticket.assigned_to === currentUserId())) {
+                          @if (isTicketArchived(ticket)) {
+                            <button
+                              type="button"
                               class="archive-action-btn"
-                              (click)="unarchiveTicket(ticket.id); $event.stopPropagation();"
+                              (click)="unarchiveTicket(ticket.id); $event.stopPropagation()"
                               title="Desarchivar ticket"
-                              style="background: transparent; border: none; cursor: pointer; color: #78909C; display: inline-flex; align-items: center; justify-content: center; padding: 4px; border-radius: 4px; transition: color 0.2s;"
-                              onmouseover="this.style.color='#00796B'"
-                              onmouseout="this.style.color='#78909C'"
                             >
-                              <span class="material-icons" style="font-size: 20px;">unarchive</span>
+                              <span class="material-icons">unarchive</span>
                             </button>
                           } @else {
-                            <button 
+                            <button
+                              type="button"
                               class="archive-action-btn"
-                              (click)="archiveTicket(ticket.id); $event.stopPropagation();"
+                              (click)="archiveTicket(ticket.id); $event.stopPropagation()"
                               title="Archivar ticket"
-                              style="background: transparent; border: none; cursor: pointer; color: #78909C; display: inline-flex; align-items: center; justify-content: center; padding: 4px; border-radius: 4px; transition: color 0.2s;"
-                              onmouseover="this.style.color='#00796B'"
-                              onmouseout="this.style.color='#78909C'"
                             >
-                              <span class="material-icons" style="font-size: 20px;">archive</span>
+                              <span class="material-icons">archive</span>
                             </button>
                           }
                         }
                       </div>
                     </div>
 
-                    <!-- Body Preview (Description) -->
-                    @if (currentUserRole() === 'user') {
-                      <p class="body-preview" style="margin-top: 6px; margin-bottom: 6px; line-height: 1.4; color: var(--color-text-secondary); font-size: 13px;">
-                        {{ ticket.description }}
-                      </p>
+                    @if (isUserRole()) {
+                      <p class="body-preview">{{ ticket.description }}</p>
                     } @else {
-                      <p class="body-preview" style="margin-top: 6px; margin-bottom: 6px; line-height: 1.4; color: var(--color-text-secondary); font-size: 13px;">
-                        <strong style="color: var(--color-text-primary); font-weight: 600;">{{ ticket.title }}</strong> - {{ ticket.description }}
+                      <p class="body-preview">
+                        <strong class="body-preview-title">{{ ticket.title }}</strong> - {{ ticket.description }}
                       </p>
                     }
 
-                    <!-- Assigned to Name (visible in "Todos" list if assigned to someone else) -->
-                    @if (currentUserRole() !== 'user' && ticket.assigned_to) {
-                      <div class="card-timestamp-info-row" style="color: var(--bot-blue); font-weight: 600; margin-bottom: 6px; padding: 2px 0; font-size: 12px; display: flex; align-items: center; gap: 4px;">
-                        <span class="material-icons" style="font-size: 14px; vertical-align: middle;">assignment_ind</span>
-                        <span>Asignado a: {{ getAgentName(ticket.assigned_to) }}</span>
+                    @if (!isUserRole() && ticket.assigned_to) {
+                      <div class="card-timestamp-info-row assigned">
+                        <span class="material-icons icon-sm">assignment_ind</span>
+                        <span>Asignado a: {{ ticket.agent_name || getAgentName(ticket.assigned_to) }}</span>
                       </div>
                     }
 
-                    <!-- Reopened/Closed/Edited Timestamps for Admin -->
-                    @if (currentUserRole() !== 'user') {
-                      <div class="agent-card-timestamps" style="display: flex; flex-direction: column; gap: 4px; margin-bottom: 6px;">
+                    @if (!isUserRole()) {
+                      <div class="agent-card-timestamps">
                         @if (ticket.status === 'reabierto' && ticket.reopened_at) {
-                          <div class="card-timestamp-info-row reopened" style="font-size: 12px; display: flex; align-items: center; gap: 4px;">
-                            <span class="material-icons" style="font-size: 14px; vertical-align: middle;">history</span>
+                          <div class="card-timestamp-info-row reopened">
+                            <span class="material-icons icon-sm">history</span>
                             <span>Reabierto el {{ ticket.reopened_at | date:'dd/MM/yyyy HH:mm' }}</span>
                           </div>
                         }
                         @if (ticket.status === 'resuelto' && ticket.resolved_at) {
-                          <div class="card-timestamp-info-row closed" style="font-size: 12px; display: flex; align-items: center; gap: 4px;">
-                            <span class="material-icons" style="font-size: 14px; vertical-align: middle;">check_circle</span>
+                          <div class="card-timestamp-info-row closed">
+                            <span class="material-icons icon-sm">check_circle</span>
                             <span>Resuelto el {{ ticket.resolved_at | date:'dd/MM/yyyy HH:mm' }}</span>
                           </div>
                         }
                         @if (ticket.editCount && ticket.editCount >= 1) {
-                          <div class="card-timestamp-info-row edited" style="font-size: 12px; display: flex; align-items: center; gap: 4px;">
-                            <span class="material-icons" style="font-size: 14px; vertical-align: middle;">edit_note</span>
+                          <div class="card-timestamp-info-row edited">
+                            <span class="material-icons icon-sm">edit_note</span>
                             <span>Modificado el {{ (ticket.updated_at || ticket.created_at) | date:'dd/MM/yyyy HH:mm' }}</span>
                           </div>
                         }
                       </div>
                     }
 
-                    <!-- Bottom Tags row -->
-                    <div class="item-tags-row" style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 6px;">
+                    <div class="item-tags-row">
                       @for (t of ticket.tags; track t) {
                         <span class="item-tag-chip">{{ t }}</span>
                       }
                       @if (ticket.attachments.length > 0) {
-                        <span class="attachment-indicator">
-                          Archivo adjunto
-                        </span>
+                        <span class="attachment-indicator">Archivo adjunto</span>
                       }
                     </div>
 
-                    <!-- Specialist Reassigned Badge for Agent -->
-                    @if (currentUserRole() !== 'user' && ticket.status === 'transferido' && ticket.assigned_to === currentUserId()) {
-                      <div class="agent-specialist-badge-row" style="margin-top: 8px; display: flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 600; color: #E65100; background-color: #FFF3E0; border: 1px solid #FFE0B2; padding: 4px 10px; border-radius: 8px; width: fit-content;">
-                        <span class="material-icons" style="font-size: 14px; color: #E65100; vertical-align: middle;">star</span>
+                    @if (!isUserRole() && ticket.status === 'transferido' && ticket.assigned_to === currentUserId()) {
+                      <div class="agent-specialist-badge-row">
+                        <span class="material-icons icon-sm">star</span>
                         <span>Te han reasignado este ticket por ser agente especializado</span>
                       </div>
                     }
 
-                    <!-- Specialist Reassigned Badge for User -->
-                    @if (currentUserRole() === 'user' && ticket.status === 'transferido' && ticket.assigned_to) {
-                      <div class="user-specialist-badge-row" style="margin-top: 8px; display: flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 600; color: #0288D1; background-color: #E1F5FE; border: 1px solid #B3E5FC; padding: 4px 10px; border-radius: 8px; width: fit-content;">
-                        <span class="material-icons" style="font-size: 14px; color: #0288D1; vertical-align: middle;">support_agent</span>
-                        <span>Este ticket ha sido reasignado a un agente especializado -> {{ getAgentName(ticket.assigned_to) }}</span>
+                    @if (isUserRole() && ticket.status === 'transferido' && ticket.assigned_to) {
+                      <div class="user-specialist-badge-row">
+                        <span class="material-icons icon-sm">support_agent</span>
+                        <span>
+                          Este ticket ha sido reasignado a un agente especializado -> {{ ticket.agent_name || getAgentName(ticket.assigned_to) }}
+                        </span>
                       </div>
                     }
                   </div>
@@ -600,7 +570,7 @@ export interface Priority {
                     <button class="edit-btn" (click)="onEditStart()">
                       <span class="material-icons">edit</span> Editar
                     </button>
-                  } @else if (currentUserRole() === 'user') {
+                  } @else if (isUserRole()) {
                     @if (ticket.editCount && ticket.editCount >= 1) {
                       <div class="edit-limit-badge">
                         <span class="material-icons info-icon">info</span> Límite de 1 edición alcanzado
@@ -620,19 +590,17 @@ export interface Priority {
 
           @if (selectedTicket(); as ticket) {
             <div class="detail-body">
-              <div class="detail-title-section" style="margin-bottom: 12px;">
-                <h2 style="font-size: 22px; font-weight: 700; color: var(--color-text-primary); margin: 0; line-height: 1.3;">
-                  {{ ticket.title }}
-                </h2>
-                @if (currentUserRole() !== 'user') {
-                  <div class="ticket-creator-subtitle" style="font-size: 14px; color: #5f7d8a; margin-top: 6px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-                    <span class="material-icons" style="font-size: 18px; color: #7b95a0; vertical-align: middle;">person</span>
-                    <span style="font-weight: 600; color: #26374e;">{{ formatDisplayName(ticket.creator_name || ticket.user_id) }}</span>
+              <div class="detail-title-section">
+                <h2 class="detail-main-title">{{ ticket.title }}</h2>
+                @if (!isUserRole()) {
+                  <div class="ticket-creator-subtitle">
+                    <span class="material-icons creator-icon">person</span>
+                    <span class="creator-name">{{ formatDisplayName(ticket.creator_name || ticket.user_id) }}</span>
                   </div>
                 }
               </div>
+
               @if (!isEditing()) {
-                <!-- Display Mode -->
                 <div class="detail-info-row">
                   <div class="info-block">
                     <span class="info-label">Institución</span>
@@ -640,9 +608,9 @@ export interface Priority {
                   </div>
                   <div class="info-block">
                     <span class="info-label">Prioridad</span>
-                    @if (currentUserRole() !== 'user') {
-                      <select 
-                        [ngModel]="ticket.priority" 
+                    @if (!isUserRole()) {
+                      <select
+                        [ngModel]="ticket.priority"
                         (change)="onAgentChangePriority(ticket.id, $event)"
                         class="priority-select-agent"
                         [ngClass]="getPriorityClass(ticket.priority)"
@@ -662,14 +630,12 @@ export interface Priority {
                   </div>
                   <div class="info-block">
                     <span class="info-label">Estado</span>
-                    <div style="display: inline-flex; gap: 4px; align-items: center;">
+                    <div class="status-badges-inline">
                       <span class="status-badge" [ngClass]="ticket.status">
                         {{ getStatusLabel(ticket.status) }}
                       </span>
                       @if (ticket.status === 'transferido' || ticket.status === 'reabierto') {
-                        <span class="status-badge en_progreso">
-                          En progreso
-                        </span>
+                        <span class="status-badge en_progreso">En progreso</span>
                       }
                     </div>
                   </div>
@@ -680,42 +646,44 @@ export interface Priority {
                   @if (ticket.assigned_to) {
                     <div class="info-block">
                       <span class="info-label">Asignado a</span>
-                      <span class="info-value" style="color: var(--bot-blue);">{{ getAgentName(ticket.assigned_to) }}</span>
+                      <span class="info-value info-value-assigned">
+                        {{ ticket.agent_name || getAgentName(ticket.assigned_to) }}
+                      </span>
                     </div>
                   }
                   @if (ticket.status === 'reabierto' && ticket.reopened_at) {
                     <div class="info-block">
                       <span class="info-label">Reabierto</span>
-                      <span class="info-value" style="color: #C71585; font-weight: 600;">{{ ticket.reopened_at | date:'dd/MM/yyyy HH:mm' }}</span>
+                      <span class="info-value info-value-reopened">{{ ticket.reopened_at | date:'dd/MM/yyyy HH:mm' }}</span>
                     </div>
                   }
                   @if (ticket.status === 'resuelto' && ticket.resolved_at) {
                     <div class="info-block">
                       <span class="info-label">Resuelto</span>
-                      <span class="info-value" style="color: #2E7D32; font-weight: 600;">{{ ticket.resolved_at | date:'dd/MM/yyyy HH:mm' }}</span>
+                      <span class="info-value info-value-resolved">{{ ticket.resolved_at | date:'dd/MM/yyyy HH:mm' }}</span>
                     </div>
                   }
                   @if (ticket.editCount && ticket.editCount >= 1) {
                     <div class="info-block">
                       <span class="info-label">Última Edición</span>
-                      <span class="info-value" style="color: #455A64; font-weight: 600;">{{ (ticket.updated_at || ticket.created_at) | date:'dd/MM/yyyy HH:mm' }}</span>
+                      <span class="info-value info-value-edited">{{ (ticket.updated_at || ticket.created_at) | date:'dd/MM/yyyy HH:mm' }}</span>
                     </div>
                   }
                 </div>
 
-                <!-- Specialist Reassigned Badge for Agent in Detail -->
-                @if (currentUserRole() !== 'user' && ticket.status === 'transferido' && ticket.assigned_to === currentUserId()) {
-                  <div class="detail-specialist-badge" style="background: #FFF3E0; border: 1px solid #FFE0B2; padding: 12px 16px; border-radius: 8px; color: #E65100; font-family: var(--font-body); font-size: 13px; display: flex; align-items: center; gap: 8px; font-weight: 600; margin-top: 16px; margin-bottom: 8px; width: fit-content;">
-                    <span class="material-icons" style="font-size: 18px; color: #E65100; vertical-align: middle;">star</span>
+                @if (!isUserRole() && ticket.status === 'transferido' && ticket.assigned_to === currentUserId()) {
+                  <div class="detail-specialist-badge agent-variant">
+                    <span class="material-icons">star</span>
                     <span>Te han reasignado este ticket por ser agente especializado</span>
                   </div>
                 }
 
-                <!-- Specialist Reassigned Badge for User in Detail -->
-                @if (currentUserRole() === 'user' && ticket.status === 'transferido' && ticket.assigned_to) {
-                  <div class="detail-specialist-badge" style="background: #E1F5FE; border: 1px solid #B3E5FC; padding: 12px 16px; border-radius: 8px; color: #0288D1; font-family: var(--font-body); font-size: 13px; display: flex; align-items: center; gap: 8px; font-weight: 600; margin-top: 16px; margin-bottom: 8px; width: fit-content;">
-                    <span class="material-icons" style="font-size: 18px; color: #0288D1; vertical-align: middle;">support_agent</span>
-                    <span>Se ha asignado a un agente especializado para tu consulta -> {{ getAgentName(ticket.assigned_to) }}</span>
+                @if (isUserRole() && ticket.status === 'transferido' && ticket.assigned_to) {
+                  <div class="detail-specialist-badge user-variant">
+                    <span class="material-icons">support_agent</span>
+                    <span>
+                      Se ha asignado a un agente especializado para tu consulta -> {{ ticket.agent_name || getAgentName(ticket.assigned_to) }}
+                    </span>
                   </div>
                 }
 
@@ -724,26 +692,25 @@ export interface Priority {
                   <p class="description-text">{{ ticket.description }}</p>
                 </div>
 
-                @if (currentUserRole() !== 'user' && ticket.transfer_reason) {
-                  <div class="transfer-reason-card" style="background: #FFF9C4; border: 1px solid #FFF59D; padding: 15px; border-radius: 8px; color: #5D4037; font-family: var(--font-body); font-size: 13px; display: flex; flex-direction: column; gap: 6px; margin-top: 16px; margin-bottom: 8px;">
-                    <div style="display: flex; align-items: center; gap: 6px; font-weight: 700;">
-                      <span class="material-icons" style="font-size: 18px; color: #F57F17; vertical-align: middle;">swap_horiz</span>
+                @if (!isUserRole() && ticket.transfer_reason) {
+                  <div class="transfer-reason-card">
+                    <div class="transfer-reason-title">
+                      <span class="material-icons">swap_horiz</span>
                       <span>Motivo de la transferencia</span>
                     </div>
-                    <p style="margin: 0; line-height: 1.5; font-style: italic;">"{{ ticket.transfer_reason }}"</p>
+                    <p class="transfer-reason-text">"{{ ticket.transfer_reason }}"</p>
                   </div>
                 }
 
-                @if (currentUserRole() !== 'user') {
+                @if (!isUserRole()) {
                   @if (!ticket.assigned_to || ticket.assigned_to === currentUserId()) {
                     <div class="admin-controls-card">
                       <h4>Acciones de Soporte Técnico</h4>
                       <div class="admin-actions-toolbar">
-                        <!-- Resolve Action Button -->
                         <div class="status-buttons-group">
                           @if (ticket.status !== 'resuelto') {
-                            <button 
-                              type="button" 
+                            <button
+                              type="button"
                               class="resolve-action-btn"
                               [disabled]="!hasAgentCommented(ticket) || ticket.close_requested || getCloseCooldownSeconds(ticket) > 0"
                               (click)="openResolveConfirmation(ticket.id)"
@@ -762,7 +729,7 @@ export interface Priority {
                             </button>
                           } @else {
                             <div class="ticket-resolved-badge-large">
-                              <span class="material-icons" style="font-size: 18px; vertical-align: middle;">check_circle</span>
+                              <span class="material-icons icon-md">check_circle</span>
                               Ticket Resuelto
                             </div>
                           }
@@ -770,7 +737,6 @@ export interface Priority {
 
                         <div class="separator-v"></div>
 
-                        <!-- Assignment Modal Trigger Button -->
                         <div class="status-buttons-group">
                           <button 
                             type="button" 
@@ -786,9 +752,11 @@ export interface Priority {
                       </div>
                     </div>
                   } @else {
-                    <div class="admin-controls-card info-only" style="background: #E3F2FD; border: 1px solid #BBDEFB; padding: 15px; border-radius: 8px; color: #0D47A1; font-weight: 500; display: flex; align-items: center; gap: 8px;">
+                    <div class="admin-controls-card info-only">
                       <span class="material-icons">info</span>
-                      <span>Este ticket está asignado a <strong>{{ getAgentName(ticket.assigned_to) }}</strong>. Solo el agente asignado puede responder o resolver este ticket.</span>
+                      <span>
+                        Este ticket está asignado a <strong>{{ ticket.agent_name || getAgentName(ticket.assigned_to) }}</strong>. Solo el agente asignado puede responder o resolver este ticket.
+                      </span>
                     </div>
                   }
                 }
@@ -807,14 +775,14 @@ export interface Priority {
                   </div>
                 }
               } @else {
-                <!-- Editing Mode -->
+                <!-- Inline Edit Mode -->
                 <div class="edit-form">
                   <div class="form-group">
                     <label>Prioridad</label>
                     <div class="priority-chips-row">
                       @for (prio of priorities(); track prio.id) {
-                        <button 
-                          type="button" 
+                        <button
+                          type="button"
                           class="priority-chip"
                           [ngClass]="getPriorityChipClass(prio.name)"
                           [class.active]="editPriority === prio.name"
@@ -833,17 +801,18 @@ export interface Priority {
 
                   <div class="edit-actions">
                     <button class="cancel-btn-edit" (click)="onEditCancel()">Cancelar</button>
-                    <button class="save-btn" (click)="onEditSave()" [disabled]="!editDescription.trim()">Guardar Cambios</button>
+                    <button class="save-btn" (click)="onEditSave()" [disabled]="!editDescription.trim()">
+                      Guardar Cambios
+                    </button>
                   </div>
                 </div>
               }
 
-              <!-- Comments / Message History Thread Section -->
+              <!-- Comments / Message History Thread -->
               <div class="comments-section">
                 <h3>Historial de Mensajes y Respuestas</h3>
 
                 <div class="comments-list" #commentsList>
-                  <!-- Render custom messages/comments -->
                   @for (comment of ticketComments(); track comment.id) {
                     @if (comment.role === 'system') {
                       <div class="system-comment-notice">
@@ -854,9 +823,7 @@ export interface Priority {
                     } @else {
                       <div class="comment-item" [ngClass]="comment.role">
                         <div class="comment-header">
-                          <span class="comment-sender">
-                            {{ getCommentSender(comment) }}
-                          </span>
+                          <span class="comment-sender">{{ getCommentSender(comment) }}</span>
                           <span class="comment-time">{{ comment.created_at | date:'dd/MM/yyyy HH:mm' }}</span>
                         </div>
                         <p class="comment-body">{{ comment.content }}</p>
@@ -865,8 +832,7 @@ export interface Priority {
                   }
                 </div>
 
-                <!-- Add comment Form -->
-                @if (currentUserRole() === 'user' && ticket.close_requested) {
+                @if (isUserRole() && ticket.close_requested) {
                   <div class="close-requested-banner">
                     <span class="material-icons info-icon">info</span>
                     <div class="banner-content">
@@ -884,42 +850,50 @@ export interface Priority {
                   </div>
                 }
 
-                @if (currentUserRole() === 'user' || !ticket.assigned_to || ticket.assigned_to === currentUserId()) {
+                @if (isUserRole() || !ticket.assigned_to || ticket.assigned_to === currentUserId()) {
                   <form class="add-comment-form" (submit)="onSubmitComment($event)">
-                    <textarea 
-                      [(ngModel)]="newCommentText" 
+                    <textarea
+                      [(ngModel)]="newCommentText"
                       name="newCommentText"
                       [placeholder]="ticket.status === 'resuelto' ? 'Escribí un comentario para reabrir este ticket...' : (currentUserRole() === 'user' ? 'Escribí un comentario o respuesta para el equipo de soporte...' : 'Escribí una respuesta o comentario para el usuario...')"
                       required
                     ></textarea>
                     <div class="comment-actions-row">
                       <div class="comment-actions-left">
-                        @if (currentUserRole() !== 'user') {
-                          <button type="button" class="kb-shortcut-btn" (click)="openKbPopup()" title="Respuestas Rápidas">
+                        @if (!isUserRole()) {
+                          <button
+                            type="button"
+                            class="kb-shortcut-btn"
+                            (click)="showKbPopup.set(true)"
+                            title="Respuestas Rápidas"
+                          >
                             <span class="material-icons">menu_book</span>
                             <span>Respuestas Rápidas</span>
                           </button>
                         }
                       </div>
-                      <button type="submit" class="comment-submit-btn" [disabled]="!newCommentText.trim() || isSendingComment()">
+                      <button
+                        type="submit"
+                        class="comment-submit-btn"
+                        [disabled]="!newCommentText.trim() || isSendingComment()"
+                      >
                         Enviar Comentario
                       </button>
                     </div>
                   </form>
                 } @else {
-                  <div class="comment-blocked-message" style="margin-top: 15px; padding: 15px; background: #FFF9C4; border-radius: 8px; color: #5D4037; font-weight: 500; text-align: center; border: 1px solid #FFF59D; display: flex; align-items: center; justify-content: center; gap: 8px;">
-                    <span class="material-icons" style="vertical-align: middle;">lock</span>
+                  <div class="comment-blocked-message">
+                    <span class="material-icons">lock</span>
                     <span>Solo el agente asignado puede responder a este ticket.</span>
                   </div>
                 }
               </div>
-
             </div>
           }
         </div>
       }
 
-      <!-- Transfer Ticket Modal -->
+      <!-- Extracted Standalone Modals -->
       @if (showTransferModal()) {
         <div class="transfer-modal-overlay">
           <div class="transfer-modal-container">
@@ -1074,16 +1048,12 @@ export interface Priority {
               <h3>¿Todo Listo?</h3>
               <p>Al confirmar, el estado de este ticket cambiará a "Resuelto".</p>
             </div>
-            
+
             <div class="confirm-modal-actions">
               <button type="button" class="cancel-confirm-btn" (click)="closeResolveConfirmation()">
                 Cancelar
               </button>
-              <button 
-                type="button" 
-                class="accept-confirm-btn" 
-                (click)="confirmResolve()"
-              >
+              <button type="button" class="accept-confirm-btn" (click)="confirmResolve()">
                 Confirmar
               </button>
             </div>
@@ -1096,21 +1066,18 @@ export interface Priority {
         <div class="confirm-modal-overlay">
           <div class="confirm-modal-container">
             <div class="confirm-modal-content">
-              <span class="material-icons confirm-modal-icon" style="color: var(--bot-blue);">low_priority</span>
+              <span class="material-icons confirm-modal-icon blue-icon">low_priority</span>
               <h3>¿Cambiar Prioridad?</h3>
-              <p>Al confirmar, la prioridad cambiará a "{{ pendingPriorityChange()?.newPriority }}" y el ticket se autoasignará a tu usuario.</p>
+              <p>
+                Al confirmar, la prioridad cambiará a "{{ pendingPriorityChange()?.newPriority }}" y el ticket se autoasignará a tu usuario.
+              </p>
             </div>
-            
+
             <div class="confirm-modal-actions">
               <button type="button" class="cancel-confirm-btn" (click)="closePriorityConfirmModal()">
                 Cancelar
               </button>
-              <button 
-                type="button" 
-                class="accept-confirm-btn" 
-                style="background: var(--bot-blue);"
-                (click)="confirmPriorityChange()"
-              >
+              <button type="button" class="accept-confirm-btn blue-btn" (click)="confirmPriorityChange()">
                 Confirmar
               </button>
             </div>
@@ -1118,7 +1085,7 @@ export interface Priority {
         </div>
       }
 
-      <!-- Popups section -->
+      <!-- Info / Success Dialogs -->
       @if (showCreateSuccess()) {
         <div class="success-overlay">
           <div class="success-dialog">
@@ -1137,7 +1104,7 @@ export interface Priority {
       @if (showTransferSuccess()) {
         <div class="success-overlay">
           <div class="success-dialog">
-            <span class="material-icons success-icon" style="color: var(--color-success);">check_circle</span>
+            <span class="material-icons success-icon">check_circle</span>
             <h4>Ticket transferido correctamente</h4>
             <p class="clarification-text">
               El ticket ha sido asignado al nuevo agente y se ha registrado el motivo en el historial del ticket.
@@ -1152,160 +1119,17 @@ export interface Priority {
       @if (showReopenInfo()) {
         <div class="success-overlay">
           <div class="success-dialog">
-            <span class="material-icons" style="font-size: 54px; color: var(--bot-blue);">info</span>
+            <span class="material-icons info-dialog-icon">info</span>
             <h4>Ticket Resuelto</h4>
             <p class="clarification-text">
               Este ticket ha sido marcado como resuelto por el equipo de soporte. Si considerás que el problema aún no fue solucionado, podés reabrirlo automáticamente enviando un nuevo comentario en el historial de mensajes de abajo.
             </p>
             <div class="success-actions">
-              <button class="accept-btn" (click)="showReopenInfo.set(false)" style="background-color: var(--bot-blue);">Entendido</button>
+              <button class="accept-btn blue-btn" (click)="showReopenInfo.set(false)">Entendido</button>
             </div>
           </div>
         </div>
       }
-
-      <!-- Knowledge Base Shortcut Modal -->
-      @if (showKbPopup()) {
-        <div class="kb-popup-overlay" (click)="closeKbPopup()">
-          <div class="kb-popup-container" (click)="$event.stopPropagation()">
-            <div class="kb-popup-header">
-              <div style="display: flex; align-items: center; gap: 8px;">
-                <span class="material-icons" style="color: var(--color-accent-teal);">menu_book</span>
-                <h3>Base de Conocimiento</h3>
-              </div>
-              <button type="button" class="close-modal-btn" (click)="closeKbPopup()">
-                <span class="material-icons">close</span>
-              </button>
-            </div>
-            
-            <div class="kb-popup-body-split">
-              <!-- Left panel: Search & Categories -->
-              <div class="kb-popup-left-panel">
-                <div class="kb-popup-search-wrapper">
-                  <span class="material-icons search-icon">search</span>
-                  <input 
-                    type="text" 
-                    [ngModel]="kbSearchQuery()" 
-                    (ngModelChange)="kbSearchQuery.set($event)"
-                    placeholder="Buscar por pregunta, respuesta o etiqueta..."
-                  />
-                </div>
-
-                <div class="kb-popup-navigation-content">
-                  @if (kbSearchQuery()) {
-                    <div class="search-results-header">
-                      <span class="results-title">Resultados de búsqueda</span>
-                      <span class="results-count">({{ kbFilteredFaqs().length }} encontrados)</span>
-                    </div>
-                    
-                    <div class="search-results-list">
-                      @for (faq of kbFilteredFaqs(); track faq.id) {
-                        <div 
-                          class="search-faq-item" 
-                          [class.active]="kbSelectedFaq()?.id === faq.id"
-                          (click)="selectKbFaq(faq)"
-                        >
-                          <span class="material-icons doc-icon">description</span>
-                          <div class="search-faq-info">
-                            <span class="search-faq-title">{{ faq.questions }}</span>
-                            <span class="search-faq-path">{{ faq.label }}</span>
-                          </div>
-                        </div>
-                      } @empty {
-                        <div class="empty-search-state">
-                          <span class="material-icons">search_off</span>
-                          <p>No se encontraron artículos.</p>
-                        </div>
-                      }
-                    </div>
-                  } @else {
-                    <span class="panel-section-title">CATEGORÍAS</span>
-                    <div class="categories-tree-container">
-                      <ng-container *ngTemplateOutlet="kbCategoryTemplate; context: { nodes: kbCategoryTree(), depth: 0 }"></ng-container>
-                    </div>
-                  }
-                </div>
-              </div>
-
-              <!-- Right panel: Preview & insert -->
-              <div class="kb-popup-right-panel">
-                @if (kbSelectedFaq(); as faq) {
-                  <div class="kb-faq-preview-card">
-                    <div class="preview-header">
-                      <h4>{{ faq.questions }}</h4>
-                      <span class="preview-category-path">{{ faq.label }}</span>
-                    </div>
-
-                    @if (faq.tags && faq.tags.length > 0) {
-                      <div class="preview-tags-row">
-                        @for (tag of faq.tags; track tag) {
-                          <span class="tag-pill">{{ tag }}</span>
-                        }
-                      </div>
-                    }
-
-                    <div class="preview-divider"></div>
-
-                    <div class="preview-content-scroll">
-                      <p class="preview-answer-text">{{ faq.answers }}</p>
-                    </div>
-
-                    <div class="preview-footer-actions">
-                      <button type="button" class="insert-response-btn" (click)="insertKbAnswer(faq)">
-                        <span class="material-icons">drive_file_rename_outline</span>
-                        Insertar respuesta
-                      </button>
-                    </div>
-                  </div>
-                } @else {
-                  <div class="kb-faq-preview-empty">
-                    <span class="material-icons empty-icon">menu_book</span>
-                    <p>Seleccioná una pregunta para previsualizar y pegar como respuesta.</p>
-                  </div>
-                }
-              </div>
-            </div>
-          </div>
-        </div>
-      }
-
-      <!-- Recursive category tree template for KB shortcut popup -->
-      <ng-template #kbCategoryTemplate let-nodes="nodes" let-depth="depth">
-        @for (node of nodes; track node.fullName) {
-          <div class="category-node" [style.padding-left.px]="depth * 12">
-            <div class="category-item-row" (click)="toggleKbNode(node)">
-              <span class="material-icons expand-arrow" [class.rotated]="node.isExpanded">
-                chevron_right
-              </span>
-              <span class="material-icons folder-icon" [class.open]="node.isExpanded">
-                {{ node.isExpanded ? 'folder_open' : 'folder' }}
-              </span>
-              <span class="category-name-text">{{ node.name }}</span>
-              <span class="category-count-badge">{{ node.totalCount }}</span>
-            </div>
-            
-            @if (node.isExpanded) {
-              <!-- Render Nested Subcategories -->
-              @if (node.subcategories.length > 0) {
-                <ng-container *ngTemplateOutlet="kbCategoryTemplate; context: { nodes: node.subcategories, depth: depth + 1 }"></ng-container>
-              }
-              
-              <!-- Render FAQs under this specific node -->
-              @for (faq of node.faqs; track faq.id) {
-                <div 
-                  class="faq-leaf-row" 
-                  [class.active]="kbSelectedFaq()?.id === faq.id"
-                  [style.padding-left.px]="(depth + 1) * 12 + 16"
-                  (click)="selectKbFaq(faq)"
-                >
-                  <span class="material-icons leaf-doc-icon">description</span>
-                  <span class="faq-leaf-title">{{ faq.questions }}</span>
-                </div>
-              }
-            }
-          </div>
-        }
-      </ng-template>
 
       <!-- Floating Toast Notification -->
       @if (toastMessage(); as message) {
@@ -1323,6 +1147,23 @@ export interface Priority {
     </div>
   `,
   styles: [`
+    .icon-xs { font-size: 12px; vertical-align: middle; }
+    .icon-sm { font-size: 14px; vertical-align: middle; }
+    .icon-md { font-size: 16px; vertical-align: middle; }
+    .hidden-file-input { display: none; }
+    .tag-error { display: block; margin-top: 4px; }
+
+    .label-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .char-counter {
+      font-size: 11px;
+      color: #90A4AE;
+    }
+
     .close-requested-banner {
       display: flex;
       align-items: center;
@@ -1335,15 +1176,8 @@ export interface Priority {
       box-shadow: 0 4px 12px rgba(0, 0, 0, 0.03);
     }
 
-    .close-requested-banner .info-icon {
-      color: #2E7D32;
-      font-size: 24px;
-    }
-
-    .close-requested-banner .banner-content {
-      flex: 1;
-    }
-
+    .close-requested-banner .info-icon { color: #2E7D32; font-size: 24px; }
+    .close-requested-banner .banner-content { flex: 1; }
     .close-requested-banner .banner-title {
       font-family: var(--font-heading);
       font-weight: 600;
@@ -1351,19 +1185,13 @@ export interface Priority {
       margin: 0 0 4px 0;
       font-size: 14px;
     }
-
     .close-requested-banner .banner-text {
       font-family: var(--font-body);
       color: #388E3C;
       margin: 0;
       font-size: 13px;
     }
-
-    .close-requested-banner .banner-actions {
-      display: flex;
-      gap: 10px;
-    }
-
+    .close-requested-banner .banner-actions { display: flex; gap: 10px; }
     .close-requested-banner button {
       padding: 8px 14px;
       font-size: 13px;
@@ -1373,24 +1201,20 @@ export interface Priority {
       font-family: var(--font-body);
       transition: all 0.2s ease;
     }
-
     .close-requested-banner .reject-btn {
       background: transparent;
       border: 1px solid #81C784;
       color: #2E7D32;
     }
-
     .close-requested-banner .reject-btn:hover {
       background: rgba(46, 125, 50, 0.05);
       border-color: #2E7D32;
     }
-
     .close-requested-banner .confirm-btn {
       background: #2E7D32;
       border: 1px solid #2E7D32;
       color: #ffffff;
     }
-
     .close-requested-banner .confirm-btn:hover {
       background: #1B5E20;
       border-color: #1B5E20;
@@ -1416,19 +1240,9 @@ export interface Priority {
       to { transform: rotate(360deg); }
     }
 
-    .lazy-placeholder p {
-      font-family: var(--font-body);
-      font-size: 14px;
-    }
-
-    .tickets-container {
-      width: 100%;
-      height: 100%;
-    }
-
-    .ticket-form-card, .ticket-history-card, .ticket-detail-card {
-      padding: 40px;
-    }
+    .lazy-placeholder p { font-family: var(--font-body); font-size: 14px; }
+    .tickets-container { width: 100%; height: 100%; }
+    .ticket-form-card, .ticket-history-card, .ticket-detail-card { padding: 40px; }
 
     h2 {
       font-family: var(--font-heading);
@@ -1438,68 +1252,17 @@ export interface Priority {
       margin-bottom: 4px;
     }
 
-    .subtitle {
-      font-family: var(--font-body);
-      font-size: 12px;
-      color: var(--color-text-muted);
-    }
+    .subtitle { font-family: var(--font-body); font-size: 12px; color: var(--color-text-muted); }
+    .separator { height: 1px; background-color: var(--color-border); margin: 20px 0; }
+    .form-columns { display: flex; gap: 32px; }
+    .form-col { flex: 1; display: flex; flex-direction: column; gap: 20px; }
+    .form-group { display: flex; flex-direction: column; gap: 8px; }
+    .form-group label { font-family: var(--font-body); font-size: 12px; font-weight: 600; color: var(--color-text-primary); }
+    .label-with-tooltip { display: flex; align-items: center; gap: 6px; }
+    .info-icon { font-size: 14px; color: var(--color-text-muted); cursor: help; }
 
-    .separator {
-      height: 1px;
-      background-color: var(--color-border);
-      margin: 20px 0;
-    }
-
-    .form-columns {
-      display: flex;
-      gap: 32px;
-    }
-
-    .form-col {
-      flex: 1;
-      display: flex;
-      flex-direction: column;
-      gap: 20px;
-    }
-
-    .form-group {
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-    }
-
-    .form-group label {
-      font-family: var(--font-body);
-      font-size: 12px;
-      font-weight: 600;
-      color: var(--color-text-primary);
-    }
-
-    .label-with-tooltip {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-    }
-
-    .info-icon {
-      font-size: 14px;
-      color: var(--color-text-muted);
-      cursor: help;
-    }
-
-    .input-container {
-      position: relative;
-      display: flex;
-      align-items: center;
-    }
-
-    .input-icon {
-      position: absolute;
-      left: 12px;
-      color: var(--color-accent-teal);
-      font-size: 18px;
-    }
-
+    .input-container { position: relative; display: flex; align-items: center; }
+    .input-icon { position: absolute; left: 12px; color: var(--color-accent-teal); font-size: 18px; }
     .input-container input {
       width: 100%;
       height: 44px;
@@ -1513,10 +1276,7 @@ export interface Priority {
       transition: border-color 0.2s ease;
       background: var(--color-bg-primary);
     }
-
-    .input-container input:focus {
-      border-color: var(--color-accent-teal);
-    }
+    .input-container input:focus { border-color: var(--color-accent-teal); }
 
     textarea {
       width: 100%;
@@ -1532,17 +1292,9 @@ export interface Priority {
       transition: border-color 0.2s ease;
       background: var(--color-bg-primary);
     }
+    textarea:focus { border-color: var(--color-accent-teal); }
 
-    textarea:focus {
-      border-color: var(--color-accent-teal);
-    }
-
-    /* Custom Priority Chips */
-    .priority-chips-row {
-      display: flex;
-      gap: 12px;
-    }
-
+    .priority-chips-row { display: flex; gap: 12px; }
     .priority-chip {
       flex: 1;
       height: 38px;
@@ -1558,44 +1310,14 @@ export interface Priority {
       transition: all 0.2s ease;
       color: var(--color-text-primary);
     }
+    .priority-chip.active { font-weight: bold; }
+    .priority-chip.low.active { background-color: #EDF8F6; border-color: var(--color-success); color: #2E9E7A; }
+    .priority-chip.medium.active { background-color: #FFF8E6; border-color: var(--bot-yellow); color: #9A7A00; }
+    .priority-chip.high.active { background-color: #FFF3E0; border-color: #FB8C00; color: #E65100; }
+    .priority-chip.critica.active { background-color: #FDF2F2; border-color: var(--color-error); color: var(--color-error); }
 
-    .priority-chip.active {
-      font-weight: bold;
-    }
-
-    .priority-chip.low.active {
-      background-color: #EDF8F6;
-      border-color: var(--color-success);
-      color: #2E9E7A;
-    }
-
-    .priority-chip.medium.active {
-      background-color: #FFF8E6;
-      border-color: var(--bot-yellow);
-      color: #9A7A00;
-    }
-
-    .priority-chip.high.active {
-      background-color: #FFF3E0;
-      border-color: #FB8C00;
-      color: #E65100;
-    }
-
-    .priority-chip.critica.active {
-      background-color: #FDF2F2;
-      border-color: var(--color-error);
-      color: var(--color-error);
-    }
-
-    /* Tags custom CSS */
-    .tags-chip-list {
-      margin-top: 4px;
-    }
-
-    ::ng-deep .mdc-evolution-chip-set__chips {
-      gap: 8px !important;
-    }
-
+    .tags-chip-list { margin-top: 4px; }
+    ::ng-deep .mdc-evolution-chip-set__chips { gap: 8px !important; }
     ::ng-deep .mat-mdc-standard-chip {
       background-color: var(--color-bg-secondary) !important;
       border: 1px solid var(--color-border) !important;
@@ -1606,14 +1328,12 @@ export interface Priority {
       padding: 6px 12px !important;
       min-height: 32px !important;
     }
-
     ::ng-deep .mat-mdc-standard-chip.mdc-evolution-chip--selected {
       background-color: var(--color-accent-mint) !important;
       border-color: var(--color-accent-teal) !important;
       color: var(--color-text-primary) !important;
     }
 
-    /* Drag & Drop */
     .drag-drop-zone {
       border: 2px dashed var(--color-accent-mint);
       background-color: var(--color-bg-secondary);
@@ -1629,23 +1349,12 @@ export interface Priority {
       text-align: center;
       padding: 8px;
     }
-
     .drag-drop-zone:hover, .drag-drop-zone.drag-over {
       background-color: #EEFBF9;
       border-color: var(--color-accent-teal);
     }
-
-    .clip-icon {
-      color: var(--color-accent-teal);
-      font-size: 20px;
-    }
-
-    .drag-drop-zone p {
-      font-family: var(--font-body);
-      font-size: 13px;
-      color: var(--color-text-muted);
-    }
-
+    .clip-icon { color: var(--color-accent-teal); font-size: 20px; }
+    .drag-drop-zone p { font-family: var(--font-body); font-size: 13px; color: var(--color-text-muted); }
     .attachments-list {
       color: var(--color-text-primary) !important;
       font-weight: 500;
@@ -1654,19 +1363,9 @@ export interface Priority {
       text-overflow: ellipsis;
       max-width: 90%;
     }
+    .full-width { grid-column: span 2; margin-top: 16px; }
 
-    .full-width {
-      grid-column: span 2;
-      margin-top: 16px;
-    }
-
-    /* Form Actions */
-    .form-actions {
-      display: flex;
-      justify-content: flex-end;
-      gap: 16px;
-    }
-
+    .form-actions { display: flex; justify-content: flex-end; gap: 16px; }
     .cancel-btn {
       height: 48px;
       background: transparent;
@@ -1679,11 +1378,7 @@ export interface Priority {
       cursor: pointer;
       transition: background-color 0.2s ease;
     }
-
-    .cancel-btn:hover {
-      background-color: var(--color-bg-secondary);
-    }
-
+    .cancel-btn:hover { background-color: var(--color-bg-secondary); }
     .send-btn {
       height: 48px;
       background-color: var(--color-accent-teal);
@@ -1697,29 +1392,11 @@ export interface Priority {
       cursor: pointer;
       transition: background-color 0.2s;
     }
+    .send-btn:hover:not(:disabled) { background-color: var(--color-accent-teal-hover); }
+    .send-btn:disabled { opacity: 0.6; cursor: not-allowed; }
+    .error-text { color: var(--color-error); font-size: 11px; margin-top: -4px; }
 
-    .send-btn:hover:not(:disabled) {
-      background-color: var(--color-accent-teal-hover);
-    }
-
-    .send-btn:disabled {
-      opacity: 0.6;
-      cursor: not-allowed;
-    }
-
-    .error-text {
-      color: var(--color-error);
-      font-size: 11px;
-      margin-top: -4px;
-    }
-
-    /* History Layout */
-    .history-header {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-    }
-
+    .history-header { display: flex; justify-content: space-between; align-items: center; }
     .new-ticket-btn {
       height: 38px;
       background: transparent;
@@ -1733,7 +1410,6 @@ export interface Priority {
       cursor: pointer;
       transition: all 0.2s ease;
     }
-
     .new-ticket-btn:hover {
       background-color: var(--color-accent-mint);
       border-color: var(--color-accent-teal);
@@ -1748,10 +1424,7 @@ export interface Priority {
       overflow-y: auto;
       padding-right: 4px;
     }
-
-    .tickets-list.agent-list {
-      max-height: calc(100vh - 380px);
-    }
+    .tickets-list.agent-list { max-height: calc(100vh - 380px); }
 
     .ticket-item {
       background-color: var(--color-bg-secondary);
@@ -1763,10 +1436,9 @@ export interface Priority {
       transition: transform 0.15s ease, box-shadow 0.15s ease;
       border: 1px solid transparent;
     }
-
     .ticket-item:hover {
       transform: translateY(-2px);
-      box-shadow: 0 4px 10px rgba(51,49,67,0.05);
+      box-shadow: 0 4px 10px rgba(51, 49, 67, 0.05);
       border-color: var(--color-border);
     }
 
@@ -1785,25 +1457,47 @@ export interface Priority {
       flex-shrink: 0;
     }
 
-    .item-content {
-      flex: 1;
-      display: flex;
-      flex-direction: column;
-      gap: 4px;
-    }
-
+    .item-content { flex: 1; display: flex; flex-direction: column; gap: 4px; }
     .item-top-row {
       display: flex;
-      justify-content: space-between;
       align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      width: 100%;
     }
-
+    .top-row-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      color: var(--color-text-muted);
+      font-size: 12px;
+    }
+    .top-row-right { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
     .user-display-name {
       font-family: var(--font-heading);
-      font-size: 14px;
-      font-weight: 600;
+      font-size: 15px;
+      font-weight: 700;
       color: var(--color-text-primary);
+      margin-right: 4px;
     }
+    .institution-name-card, .card-date-timestamp { font-weight: 500; }
+    .separator-dot { color: var(--color-border); margin: 0 2px; }
+
+    .archive-action-btn {
+      background: transparent;
+      border: none;
+      cursor: pointer;
+      color: #78909C;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 4px;
+      border-radius: 4px;
+      transition: color 0.2s;
+    }
+    .archive-action-btn:hover { color: #00796B; }
+    .archive-action-btn .material-icons { font-size: 20px; }
 
     .status-badge {
       font-family: var(--font-body);
@@ -1816,42 +1510,12 @@ export interface Priority {
       display: inline-flex;
       align-items: center;
     }
-
-    .status-badge.abierto {
-      background-color: #EDF8F6;
-      color: #2E9E7A;
-      border-color: #C2EDE0;
-    }
-
-    .status-badge.en_progreso {
-      background-color: #FFF3E0;
-      color: #E07B00;
-      border-color: #FFE0B2;
-    }
-
-    .status-badge.transferido {
-      background-color: #E3F2FD;
-      color: #1565C0;
-      border-color: #BBDEFB;
-    }
-
-    .status-badge.reabierto {
-      background-color: #FCE4EC;
-      color: #C2185B;
-      border-color: #F8BBD0;
-    }
-
-    .status-badge.resuelto {
-      background-color: #F5F5F5;
-      color: #616161;
-      border-color: #E0E0E0;
-    }
-
-    .status-badge.cerrado {
-      background-color: #ECEFF1;
-      color: #37474F;
-      border-color: #CFD8DC;
-    }
+    .status-badge.abierto { background-color: #EDF8F6; color: #2E9E7A; border-color: #C2EDE0; }
+    .status-badge.en_progreso { background-color: #FFF3E0; color: #E07B00; border-color: #FFE0B2; }
+    .status-badge.transferido { background-color: #E3F2FD; color: #1565C0; border-color: #BBDEFB; }
+    .status-badge.reabierto { background-color: #FCE4EC; color: #C2185B; border-color: #F8BBD0; }
+    .status-badge.resuelto { background-color: #F5F5F5; color: #616161; border-color: #E0E0E0; }
+    .status-badge.cerrado { background-color: #ECEFF1; color: #37474F; border-color: #CFD8DC; }
 
     .card-priority-dot-indicator {
       font-family: var(--font-body);
@@ -1863,59 +1527,15 @@ export interface Priority {
       align-items: center;
       gap: 4px;
     }
-    .card-priority-dot-indicator.baja {
-      background-color: #F1F8E9;
-      color: #558B2F;
-      border: 1px solid #DCEDC8;
-    }
-    .card-priority-dot-indicator.baja .priority-bullet {
-      color: #7CB342;
-      font-size: 14px;
-      line-height: 1;
-    }
-    .card-priority-dot-indicator.media {
-      background-color: #FFFDE7;
-      color: #F57F17;
-      border: 1px solid #FFF9C4;
-    }
-    .card-priority-dot-indicator.media .priority-bullet {
-      color: #FBC02D;
-      font-size: 14px;
-      line-height: 1;
-    }
-    .card-priority-dot-indicator.alta {
-      background-color: #FFF3E0;
-      color: #E65100;
-      border: 1px solid #FFE0B2;
-    }
-    .card-priority-dot-indicator.alta .priority-bullet {
-      color: #FB8C00;
-      font-size: 14px;
-      line-height: 1;
-    }
-    .card-priority-dot-indicator.critica {
-      background-color: #FFEBEE;
-      color: #C62828;
-      border: 1px solid #FFCDD2;
-    }
-    .card-priority-dot-indicator.critica .priority-bullet {
-      color: #E53935;
-      font-size: 14px;
-      line-height: 1;
-    }
-
-    .item-meta-row {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-      margin-top: -2px;
-    }
-
-    .date-text {
-      font-family: var(--font-body);
-      font-size: 12px;
-      color: var(--color-text-muted);
-    }
+    .card-priority-dot-indicator .priority-bullet { font-size: 14px; line-height: 1; }
+    .card-priority-dot-indicator.baja { background-color: #F1F8E9; color: #558B2F; border: 1px solid #DCEDC8; }
+    .card-priority-dot-indicator.baja .priority-bullet { color: #7CB342; }
+    .card-priority-dot-indicator.media { background-color: #FFFDE7; color: #F57F17; border: 1px solid #FFF9C4; }
+    .card-priority-dot-indicator.media .priority-bullet { color: #FBC02D; }
+    .card-priority-dot-indicator.alta { background-color: #FFF3E0; color: #E65100; border: 1px solid #FFE0B2; }
+    .card-priority-dot-indicator.alta .priority-bullet { color: #FB8C00; }
+    .card-priority-dot-indicator.critica { background-color: #FFEBEE; color: #C62828; border: 1px solid #FFCDD2; }
+    .card-priority-dot-indicator.critica .priority-bullet { color: #E53935; }
 
     .time-elapsed-pill {
       font-family: var(--font-body);
@@ -1930,23 +1550,76 @@ export interface Priority {
     .body-preview {
       font-family: var(--font-body);
       font-size: 13px;
-      line-height: 1.5;
-      color: var(--color-text-primary);
+      line-height: 1.45;
+      color: var(--color-text-secondary);
       display: -webkit-box;
       -webkit-line-clamp: 2;
       -webkit-box-orient: vertical;
       overflow: hidden;
-      margin: 4px 0;
+      margin: 6px 0;
+    }
+    .body-preview-title { color: var(--color-text-primary); font-weight: 600; }
+
+    .agent-card-timestamps {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      margin-bottom: 6px;
+    }
+
+    .card-timestamp-info-row {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 12px;
+      font-weight: 500;
+      padding: 2px 8px;
+      border-radius: 6px;
+      font-family: var(--font-body);
+      width: fit-content;
+    }
+    .card-timestamp-info-row.assigned { background-color: #EBF4FD; color: #1565C0; margin-bottom: 4px; }
+    .card-timestamp-info-row.reopened { background-color: #FFF0F5; color: #C71585; }
+    .card-timestamp-info-row.closed { background-color: #E8F5E9; color: #2E7D32; }
+    .card-timestamp-info-row.edited { background-color: #ECEFF1; color: #455A64; }
+
+    .agent-specialist-badge-row {
+      margin-top: 8px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11px;
+      font-weight: 600;
+      color: #E65100;
+      background-color: #FFF3E0;
+      border: 1px solid #FFE0B2;
+      padding: 4px 10px;
+      border-radius: 8px;
+      width: fit-content;
+    }
+
+    .user-specialist-badge-row {
+      margin-top: 8px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11px;
+      font-weight: 600;
+      color: #0288D1;
+      background-color: #E1F5FE;
+      border: 1px solid #B3E5FC;
+      padding: 4px 10px;
+      border-radius: 8px;
+      width: fit-content;
     }
 
     .item-tags-row {
       display: flex;
       align-items: center;
-      gap: 8px;
+      gap: 6px;
       flex-wrap: wrap;
-      margin-top: 4px;
+      margin-top: 6px;
     }
-
     .item-tag-chip {
       background-color: var(--color-bg-primary);
       border: 1px solid var(--color-border);
@@ -1956,7 +1629,6 @@ export interface Priority {
       font-size: 11px;
       color: var(--color-text-muted);
     }
-
     .attachment-indicator {
       display: inline-flex;
       align-items: center;
@@ -1981,24 +1653,11 @@ export interface Priority {
       justify-content: center;
       gap: 12px;
     }
+    .empty-state .material-icons { font-size: 48px; color: var(--color-border); }
+    .empty-state p { font-family: var(--font-body); font-size: 14px; }
 
-    .empty-state .material-icons {
-      font-size: 48px;
-      color: var(--color-border);
-    }
-
-    .empty-state p {
-      font-family: var(--font-body);
-      font-size: 14px;
-    }
-
-    /* Ticket Detail Styles */
-    .detail-header {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-    }
-
+    /* Ticket Detail */
+    .detail-header { display: flex; justify-content: space-between; align-items: center; }
     .back-btn {
       display: flex;
       align-items: center;
@@ -2012,18 +1671,9 @@ export interface Priority {
       color: var(--color-text-primary);
       cursor: pointer;
       transition: background-color 0.2s ease;
-      outline: none;
     }
-
-    .back-btn:hover {
-      background-color: var(--color-bg-secondary);
-    }
-
-    .detail-actions {
-      display: flex;
-      gap: 12px;
-    }
-
+    .back-btn:hover { background-color: var(--color-bg-secondary); }
+    .detail-actions { display: flex; gap: 12px; }
     .edit-btn {
       background: transparent;
       border: 1px solid var(--color-accent-teal);
@@ -2037,12 +1687,8 @@ export interface Priority {
       gap: 6px;
       cursor: pointer;
       transition: background-color 0.2s;
-      outline: none;
     }
-
-    .edit-btn:hover {
-      background-color: var(--color-accent-mint);
-    }
+    .edit-btn:hover { background-color: var(--color-accent-mint); }
 
     .edit-limit-badge {
       display: inline-flex;
@@ -2057,45 +1703,63 @@ export interface Priority {
       font-weight: 600;
       font-size: 13px;
     }
+    .edit-limit-badge .info-icon { font-size: 18px; color: var(--color-accent-teal); }
 
-    .edit-limit-badge .info-icon {
-      font-size: 18px;
-      color: var(--color-accent-teal);
-    }
-
-    .detail-body {
-      margin-top: 24px;
+    .detail-body { margin-top: 24px; display: flex; flex-direction: column; gap: 24px; }
+    .detail-title-section { margin-bottom: 4px; }
+    .detail-main-title { font-size: 22px; font-weight: 700; color: var(--color-text-primary); margin: 0; line-height: 1.3; }
+    .ticket-creator-subtitle {
+      font-size: 14px;
+      color: #5f7d8a;
+      margin-top: 6px;
       display: flex;
-      flex-direction: column;
-      gap: 24px;
-    }
-
-    .detail-info-row {
-      display: flex;
-      gap: 32px;
+      align-items: center;
+      gap: 8px;
       flex-wrap: wrap;
     }
+    .creator-icon { font-size: 18px; color: #7b95a0; }
+    .creator-name { font-weight: 600; color: #26374e; }
 
-    .info-block {
+    .detail-info-row { display: flex; gap: 32px; flex-wrap: wrap; }
+    .info-block { display: flex; flex-direction: column; gap: 6px; }
+    .info-label { font-family: var(--font-body); font-size: 11px; color: var(--color-text-muted); text-transform: uppercase; font-weight: 600; }
+    .info-value { font-family: var(--font-body); font-size: 14px; font-weight: bold; color: var(--color-text-primary); }
+    .info-value-assigned { color: var(--bot-blue); }
+    .info-value-reopened { color: #C71585; font-weight: 600; }
+    .info-value-resolved { color: #2E7D32; font-weight: 600; }
+    .info-value-edited { color: #455A64; font-weight: 600; }
+    .status-badges-inline { display: inline-flex; gap: 4px; align-items: center; }
+
+    .detail-specialist-badge {
+      padding: 12px 16px;
+      border-radius: 8px;
+      font-family: var(--font-body);
+      font-size: 13px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 600;
+      width: fit-content;
+    }
+    .detail-specialist-badge .material-icons { font-size: 18px; }
+    .detail-specialist-badge.agent-variant { background: #FFF3E0; border: 1px solid #FFE0B2; color: #E65100; }
+    .detail-specialist-badge.user-variant { background: #E1F5FE; border: 1px solid #B3E5FC; color: #0288D1; }
+
+    .transfer-reason-card {
+      background: #FFF9C4;
+      border: 1px solid #FFF59D;
+      padding: 15px;
+      border-radius: 8px;
+      color: #5D4037;
+      font-family: var(--font-body);
+      font-size: 13px;
       display: flex;
       flex-direction: column;
       gap: 6px;
     }
-
-    .info-label {
-      font-family: var(--font-body);
-      font-size: 11px;
-      color: var(--color-text-muted);
-      text-transform: uppercase;
-      font-weight: 600;
-    }
-
-    .info-value {
-      font-family: var(--font-body);
-      font-size: 14px;
-      font-weight: bold;
-      color: var(--color-text-primary);
-    }
+    .transfer-reason-title { display: flex; align-items: center; gap: 6px; font-weight: 700; }
+    .transfer-reason-title .material-icons { font-size: 18px; color: #F57F17; }
+    .transfer-reason-text { margin: 0; line-height: 1.5; font-style: italic; }
 
     .priority-badge {
       font-family: var(--font-body);
@@ -2106,7 +1770,6 @@ export interface Priority {
       width: fit-content;
       text-transform: capitalize;
     }
-
     .priority-badge.baja { background-color: #EDF8F6; color: #2E9E7A; }
     .priority-badge.media { background-color: #FFF8E6; color: #9A7A00; }
     .priority-badge.alta { background-color: #FFF3E0; color: #E65100; }
@@ -2124,11 +1787,8 @@ export interface Priority {
       outline: none;
       cursor: pointer;
       appearance: none;
-      -webkit-appearance: none;
-      -moz-appearance: none;
       transition: all 0.2s ease;
       box-shadow: 0 2px 4px rgba(0, 0, 0, 0.05);
-      background-image: url("data:image/svg+xml;charset=UTF-8,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23455A64' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3e%3cpolyline points='6 9 12 15 18 9'%3e%3c/polyline%3e%3c/svg%3e");
       background-repeat: no-repeat;
       background-position: right 10px center;
       background-size: 12px;
@@ -2149,22 +1809,22 @@ export interface Priority {
       border-color: #2E9E7A80; 
       background-image: url("data:image/svg+xml;charset=UTF-8,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%232E9E7A' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3e%3cpolyline points='6 9 12 15 18 9'%3e%3c/polyline%3e%3c/svg%3e");
     }
-    .priority-select-agent.media { 
-      background-color: #FFF8E6; 
-      color: #9A7A00; 
-      border-color: #9A7A0080; 
+    .priority-select-agent.media {
+      background-color: #FFF8E6;
+      color: #9A7A00;
+      border-color: #9A7A0080;
       background-image: url("data:image/svg+xml;charset=UTF-8,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%239A7A00' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3e%3cpolyline points='6 9 12 15 18 9'%3e%3c/polyline%3e%3c/svg%3e");
     }
-    .priority-select-agent.alta { 
-      background-color: #FFF3E0; 
-      color: #E65100; 
-      border-color: #E6510080; 
+    .priority-select-agent.alta {
+      background-color: #FFF3E0;
+      color: #E65100;
+      border-color: #E6510080;
       background-image: url("data:image/svg+xml;charset=UTF-8,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23E65100' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3e%3cpolyline points='6 9 12 15 18 9'%3e%3c/polyline%3e%3c/svg%3e");
     }
-    .priority-select-agent.critica { 
-      background-color: #FDF2F2; 
-      color: var(--color-error); 
-      border-color: var(--color-error); 
+    .priority-select-agent.critica {
+      background-color: #FDF2F2;
+      color: var(--color-error);
+      border-color: var(--color-error);
       background-image: url("data:image/svg+xml;charset=UTF-8,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23e05858' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3e%3cpolyline points='6 9 12 15 18 9'%3e%3c/polyline%3e%3c/svg%3e");
     }
 
@@ -2175,7 +1835,6 @@ export interface Priority {
       color: var(--color-text-primary);
       margin-bottom: 8px;
     }
-
     .description-text {
       font-family: var(--font-body);
       font-size: 14px;
@@ -2188,12 +1847,7 @@ export interface Priority {
       white-space: pre-wrap;
     }
 
-    .attachments-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
-      gap: 12px;
-    }
-
+    .attachments-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 12px; }
     .attachment-file-card {
       background-color: var(--color-bg-primary);
       border: 1.5px solid var(--color-border);
@@ -2203,12 +1857,8 @@ export interface Priority {
       align-items: center;
       gap: 8px;
     }
-
-    .attachment-file-card span.material-icons {
-      color: var(--color-accent-teal);
-    }
-
-    .attachment-file-card span.file-name {
+    .attachment-file-card .material-icons { color: var(--color-accent-teal); }
+    .attachment-file-card .file-name {
       font-family: var(--font-body);
       font-size: 12px;
       color: var(--color-text-primary);
@@ -2217,7 +1867,6 @@ export interface Priority {
       text-overflow: ellipsis;
     }
 
-    /* Inline Editing Styling */
     .edit-form {
       display: flex;
       flex-direction: column;
@@ -2227,18 +1876,8 @@ export interface Priority {
       border-radius: var(--radius-card);
       border: 1px solid var(--color-border);
     }
-
-    .edit-textarea {
-      height: 140px;
-      background: white;
-    }
-
-    .edit-actions {
-      display: flex;
-      gap: 12px;
-      justify-content: flex-end;
-    }
-
+    .edit-textarea { height: 140px; background: white; }
+    .edit-actions { display: flex; gap: 12px; justify-content: flex-end; }
     .cancel-btn-edit {
       height: 40px;
       background: transparent;
@@ -2248,13 +1887,8 @@ export interface Priority {
       font-family: var(--font-body);
       padding: 0 20px;
       cursor: pointer;
-      transition: background-color 0.2s;
     }
-
-    .cancel-btn-edit:hover {
-      background-color: rgba(0,0,0,0.03);
-    }
-
+    .cancel-btn-edit:hover { background-color: rgba(0, 0, 0, 0.03); }
     .save-btn {
       height: 40px;
       background-color: var(--color-success);
@@ -2265,28 +1899,12 @@ export interface Priority {
       font-weight: 600;
       padding: 0 24px;
       cursor: pointer;
-      transition: opacity 0.2s;
     }
+    .save-btn:disabled { opacity: 0.6; cursor: not-allowed; }
 
-    .save-btn:disabled {
-      opacity: 0.6;
-      cursor: not-allowed;
-    }
-
-    /* Messages / Message History Thread Section */
-    .comments-section {
-      margin-top: 32px;
-      border-top: 1px solid var(--color-border);
-      padding-top: 24px;
-    }
-
-    .comments-section h3 {
-      font-family: var(--font-heading);
-      font-size: 16px;
-      color: var(--color-text-primary);
-      margin-bottom: 16px;
-    }
-
+    /* Comments Thread */
+    .comments-section { margin-top: 32px; border-top: 1px solid var(--color-border); padding-top: 24px; }
+    .comments-section h3 { font-family: var(--font-heading); font-size: 16px; color: var(--color-text-primary); margin-bottom: 16px; }
     .comments-list {
       display: flex;
       flex-direction: column;
@@ -2296,7 +1914,6 @@ export interface Priority {
       margin-bottom: 24px;
       padding-right: 8px;
     }
-
     .comment-item {
       background-color: var(--color-bg-secondary);
       border-radius: var(--radius-input);
@@ -2307,51 +1924,20 @@ export interface Priority {
       border: 1px solid var(--color-border);
       max-width: 85%;
     }
-
-    .comment-item.user {
-      align-self: flex-start;
-      border-left: 3px solid var(--color-accent-teal);
-    }
-
-    .comment-item.agent {
+    .comment-item.user { align-self: flex-start; border-left: 3px solid var(--color-accent-teal); }
+    .comment-item.agent, .comment-item.owner, .comment-item.admin {
       align-self: flex-end;
       background-color: #EBF4FD;
       border-color: #B2D4FC;
       border-right: 3px solid var(--bot-blue);
     }
+    .comment-header { display: flex; justify-content: space-between; font-size: 11px; color: var(--color-text-muted); gap: 16px; }
+    .comment-sender { font-weight: bold; font-family: var(--font-heading); }
+    .comment-body { font-family: var(--font-body); font-size: 13px; color: var(--color-text-primary); line-height: 1.5; white-space: pre-wrap; margin: 0; }
 
-    .comment-header {
-      display: flex;
-      justify-content: space-between;
-      font-size: 11px;
-      color: var(--color-text-muted);
-      gap: 16px;
-    }
-
-    .comment-sender {
-      font-weight: bold;
-      font-family: var(--font-heading);
-    }
-
-    .comment-body {
-      font-family: var(--font-body);
-      font-size: 13px;
-      color: var(--color-text-primary);
-      line-height: 1.5;
-      white-space: pre-wrap;
-    }
-
-    .add-comment-form {
-      display: flex;
-      flex-direction: column;
-      gap: 12px;
-    }
-
-    .add-comment-form textarea {
-      height: 120px;
-      padding: 10px;
-    }
-
+    .add-comment-form { display: flex; flex-direction: column; gap: 12px; }
+    .add-comment-form textarea { height: 120px; padding: 10px; }
+    .comment-actions-row { display: flex; justify-content: space-between; align-items: center; width: 100%; margin-top: 8px; }
     .comment-submit-btn {
       align-self: flex-end;
       height: 38px;
@@ -2364,495 +1950,75 @@ export interface Priority {
       font-size: 13px;
       font-weight: 600;
       cursor: pointer;
-      transition: background-color 0.2s;
+    }
+    .comment-submit-btn:hover:not(:disabled) { background-color: var(--color-accent-teal-hover); }
+    .comment-submit-btn:disabled { opacity: 0.6; cursor: not-allowed; }
+
+    .comment-blocked-message {
+      margin-top: 15px;
+      padding: 15px;
+      background: #FFF9C4;
+      border-radius: 8px;
+      color: #5D4037;
+      font-weight: 500;
+      text-align: center;
+      border: 1px solid #FFF59D;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
     }
 
-    .comment-submit-btn:hover:not(:disabled) {
-      background-color: var(--color-accent-teal-hover);
+    .kb-shortcut-btn {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      height: 36px;
+      padding: 0 16px;
+      border-radius: 18px;
+      border: 1px solid var(--color-border);
+      background-color: var(--color-bg-primary);
+      color: var(--color-text-muted);
+      cursor: pointer;
+      transition: all 0.2s ease;
+      box-shadow: 0 2px 5px rgba(0, 0, 0, 0.05);
+      font-family: var(--font-heading);
+      font-size: 13px;
+      font-weight: 600;
+    }
+    .kb-shortcut-btn:hover {
+      background-color: var(--color-bg-secondary);
+      border-color: var(--color-accent-teal);
+      color: var(--color-accent-teal);
+      transform: translateY(-1px);
     }
 
-    .comment-submit-btn:disabled {
-      opacity: 0.6;
-      cursor: not-allowed;
-    }
-
+    /* Admin Controls */
     .admin-controls-card {
       background-color: var(--color-bg-secondary);
       border: 1.5px solid var(--color-border);
       border-radius: var(--radius-card);
       padding: 20px;
-      margin-top: 10px;
     }
-
+    .admin-controls-card.info-only {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      background-color: #EBF4FD;
+      border-color: #B2D4FC;
+      color: #1565C0;
+      font-size: 13.5px;
+    }
     .admin-controls-card h4 {
       font-family: var(--font-heading);
       font-size: 15px;
       font-weight: 700;
       color: var(--color-text-primary);
-      margin-bottom: 12px;
-      margin-top: 0;
+      margin: 0 0 12px 0;
     }
-
-    .admin-controls-row {
-      display: flex;
-      gap: 24px;
-      flex-wrap: wrap;
-    }
-
-    .admin-control-group {
-      flex: 1;
-      min-width: 200px;
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-    }
-
-    .admin-control-group label {
-      font-family: var(--font-body);
-      font-size: 12px;
-      font-weight: 600;
-      color: var(--color-text-primary);
-    }
-
-    .admin-control-group select {
-      height: 40px;
-      padding: 0 12px;
-      border: 1.5px solid var(--color-border);
-      border-radius: var(--radius-input);
-      font-family: var(--font-body);
-      font-size: 14px;
-      color: var(--color-text-primary);
-      outline: none;
-      background-color: white;
-      cursor: pointer;
-      transition: border-color 0.2s ease;
-    }
-
-    .admin-control-group select:focus {
-      border-color: var(--color-accent-teal);
-    }
-
-    .admin-actions-toolbar {
-      display: flex;
-      align-items: center;
-      gap: 24px;
-      flex-wrap: wrap;
-      margin-top: 12px;
-    }
-
-    .status-buttons-group {
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-    }
-
-    .control-label {
-      font-family: var(--font-body);
-      font-size: 12px;
-      font-weight: 600;
-      color: var(--color-text-primary);
-    }
-
-    .btn-group {
-      display: flex;
-      gap: 8px;
-    }
-
-    .status-btn {
-      height: 36px;
-      padding: 0 16px;
-      border: 1px solid var(--color-border);
-      border-radius: 18px;
-      font-family: var(--font-body);
-      font-size: 13px;
-      font-weight: 500;
-      cursor: pointer;
-      background-color: white;
-      transition: all 0.2s ease;
-      color: var(--color-text-primary);
-      outline: none;
-    }
-
-    .status-btn:hover {
-      background-color: var(--color-bg-secondary);
-      border-color: var(--color-accent-teal);
-    }
-
-    .status-btn.active {
-      color: white;
-      border-color: transparent;
-      font-weight: 600;
-    }
-
-    .status-btn.btn-abierto.active {
-      background-color: #2196F3;
-    }
-
-    .status-btn.btn-progreso.active {
-      background-color: #FF9800;
-    }
-
-    .status-btn.btn-resuelto.active {
-      background-color: #4CAF50;
-    }
-
-    .status-btn.btn-cerrado.active {
-      background-color: #9E9E9E;
-    }
-
-    .status-btn.btn-reabierto.active {
-      background-color: #E91E63;
-    }
-
-    .separator-v {
-      width: 1px;
-      height: 40px;
-      background-color: var(--color-border);
-      align-self: center;
-    }
-
-    .agent-stats-row {
-      display: grid;
-      grid-template-columns: repeat(6, 1fr);
-      gap: 16px;
-      margin-bottom: 24px;
-      margin-top: 12px;
-    }
-
-    .stat-card {
-      background: white;
-      border: 1px solid var(--color-border);
-      border-radius: 12px;
-      padding: 16px;
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-      box-shadow: 0 2px 4px rgba(0, 0, 0, 0.02);
-      transition: transform 0.2s ease, box-shadow 0.2s ease;
-    }
-    .stat-card:hover {
-      transform: translateY(-2px);
-      box-shadow: 0 4px 8px rgba(0, 0, 0, 0.04);
-    }
-
-    .stat-card .stat-label {
-      font-family: var(--font-body);
-      font-size: 13px;
-      color: var(--color-text-muted);
-      font-weight: 500;
-    }
-
-    .stat-card .stat-value {
-      font-family: var(--font-heading);
-      font-size: 28px;
-      font-weight: 700;
-      line-height: 1;
-    }
-
-    /* Colors for values */
-    .stat-card.total .stat-value { color: #37474F; }
-    .stat-card.abiertos .stat-value { color: #2E9E7A; }
-    .stat-card.progreso .stat-value { color: #E07B00; }
-    .stat-card.reabiertos .stat-value { color: #C2185B; }
-    .stat-card.transferidos .stat-value { color: #1565C0; }
-    .stat-card.resueltos .stat-value { color: #455A64; }
-
-    .agent-tabs-container {
-      display: flex;
-      flex-direction: row;
-      align-items: center;
-      gap: 16px;
-      margin-bottom: 16px;
-      padding: 0 4px;
-      width: 100%;
-    }
-
-    .agent-tabs {
-      display: flex;
-      gap: 8px;
-      flex-wrap: wrap;
-      border: none;
-      padding-bottom: 0;
-      align-items: center;
-    }
-
-    .agent-tab-btn {
-      padding: 6px 16px;
-      border: 1px solid #E0E0E0;
-      background: white;
-      font-family: var(--font-body);
-      font-size: 13px;
-      font-weight: 500;
-      color: #546E7A;
-      cursor: pointer;
-      border-radius: 20px; /* Rounded pill style */
-      transition: all 0.2s ease;
-      outline: none;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-    }
-    .agent-tab-btn:hover {
-      border-color: #B0BEC5;
-      color: #37474F;
-      background-color: #F5F7F8;
-    }
-    .agent-tab-btn.active {
-      background-color: #2C2A38; /* Dark background matching screenshot */
-      color: white;
-      border-color: #2C2A38;
-      font-weight: 600;
-    }
-
-    /* User Filters & Search Styles */
-    .user-filters-container {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 12px;
-      margin-top: 16px;
-      margin-bottom: 16px;
-      background-color: var(--color-bg-secondary);
-      padding: 10px 14px;
-      border-radius: var(--radius-card);
-      border: 1px solid var(--color-border);
-      animation: userFiltersFadeIn 0.3s ease-out;
-    }
-
-    @keyframes userFiltersFadeIn {
-      from { opacity: 0; transform: translateY(-8px); }
-      to { opacity: 1; transform: translateY(0); }
-    }
-
-    .user-search-bar {
-      display: flex;
-      align-items: center;
-      background-color: var(--color-bg-primary);
-      border: 1.5px solid var(--color-border);
-      border-radius: 20px;
-      padding: 0 12px;
-      height: 34px;
-      gap: 6px;
-      transition: all 0.25s ease;
-      position: relative;
-      flex: 2;
-      min-width: 250px;
-    }
-
-    .user-search-bar:focus-within {
-      border-color: var(--color-accent-teal);
-      box-shadow: 0 0 0 3px rgba(119, 194, 216, 0.1);
-    }
-
-    .user-search-bar input {
-      border: none;
-      background: transparent;
-      outline: none;
-      font-family: var(--font-body);
-      font-size: 13px;
-      color: var(--color-text-primary);
-      width: 100%;
-    }
-
-    .user-search-bar .search-icon {
-      color: var(--color-text-muted);
-      font-size: 18px;
-    }
-
-    .user-search-bar .clear-search-btn {
-      background: transparent;
-      border: none;
-      color: var(--color-text-muted);
-      cursor: pointer;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      padding: 2px;
-      border-radius: 50%;
-      transition: background-color 0.2s;
-    }
-
-    .user-search-bar .clear-search-btn:hover {
-      background-color: rgba(0, 0, 0, 0.05);
-      color: var(--color-text-primary);
-    }
-
-    .user-filter-controls {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-      flex: 3;
-      flex-wrap: wrap;
-    }
-
-    .user-filter-controls .filter-group {
-      display: flex;
-      flex-direction: row;
-      align-items: center;
-      gap: 6px;
-      flex: 1;
-      min-width: 160px;
-    }
-
-    .user-filter-controls label {
-      font-size: 10px;
-      font-weight: 700;
-      color: var(--color-text-muted);
-      text-transform: uppercase;
-      letter-spacing: 0.5px;
-      white-space: nowrap;
-    }
-
-    .user-filter-controls .select-wrapper {
-      position: relative;
-      display: flex;
-      align-items: center;
-      background-color: var(--color-bg-primary);
-      border: 1.5px solid var(--color-border);
-      border-radius: 6px;
-      height: 32px;
-      padding: 0 8px;
-      transition: all 0.2s ease;
-      flex: 1;
-    }
-
-    .user-filter-controls .select-wrapper:focus-within,
-    .user-filter-controls .select-wrapper:hover {
-      border-color: var(--color-accent-teal);
-    }
-
-    .user-filter-controls .select-icon {
-      color: var(--color-text-muted);
-      font-size: 16px;
-      margin-right: 4px;
-      pointer-events: none;
-    }
-
-    .user-filter-controls select {
-      border: none;
-      background: transparent;
-      outline: none;
-      font-family: var(--font-body);
-      font-size: 12.5px;
-      color: var(--color-text-primary);
-      width: 100%;
-      cursor: pointer;
-      appearance: none;
-      -webkit-appearance: none;
-      -moz-appearance: none;
-      padding-right: 20px;
-    }
-
-    .user-filter-controls select option {
-      background-color: var(--color-bg-primary);
-      color: var(--color-text-primary);
-      font-family: var(--font-body);
-      font-size: 13px;
-      padding: 8px;
-    }
-
-    .user-filter-controls .select-wrapper::after {
-      content: 'expand_more';
-      font-family: 'Material Icons';
-      position: absolute;
-      right: 8px;
-      color: var(--color-text-muted);
-      font-size: 16px;
-      pointer-events: none;
-      transition: transform 0.25s cubic-bezier(0.4, 0, 0.2, 1), color 0.25s ease;
-    }
-
-    .user-filter-controls .select-wrapper:focus-within::after {
-      transform: rotate(180deg);
-      color: var(--color-accent-teal);
-    }
-
-    .user-filter-controls .clear-filters-btn {
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      gap: 4px;
-      background-color: transparent;
-      border: 1.5px solid var(--color-error);
-      color: var(--color-error);
-      padding: 0 12px;
-      height: 32px;
-      border-radius: 6px;
-      font-weight: 600;
-      font-size: 12px;
-      cursor: pointer;
-      transition: all 0.2s ease;
-      white-space: nowrap;
-    }
-
-    .user-filter-controls .clear-filters-btn:hover {
-      background-color: var(--color-error);
-      color: white;
-    }
-
-    .agent-search-bar {
-      display: flex;
-      align-items: center;
-      background-color: #FAFAFA;
-      border: 1.5px solid var(--color-border);
-      border-radius: 20px; /* Fully rounded search input */
-      padding: 0 16px;
-      height: 40px;
-      gap: 8px;
-      transition: border-color 0.2s ease;
-      width: 320px; /* Reasonable fixed width for the search bar */
-      flex-shrink: 0;
-    }
-    .agent-search-bar:focus-within {
-      border-color: var(--color-accent-teal);
-    }
-    .agent-search-bar input {
-      border: none;
-      background: transparent;
-      outline: none;
-      font-family: var(--font-body);
-      font-size: 14px;
-      color: var(--color-text-primary);
-      width: 100%;
-    }
-    .agent-search-bar .search-icon {
-      color: var(--color-text-secondary);
-      font-size: 20px;
-    }
-
-    .new-ticket-badge {
-      background-color: var(--bot-orange);
-      color: white;
-      font-size: 10px;
-      font-weight: 700;
-      padding: 2px 8px;
-      border-radius: 12px;
-      text-transform: uppercase;
-      letter-spacing: 0.5px;
-    }
-
-    .card-timestamp-info-row {
-      display: inline-flex;
-      align-items: center;
-      gap: 4px;
-      font-size: 11px;
-      font-weight: 500;
-      padding: 2px 8px;
-      border-radius: 4px;
-      font-family: var(--font-body);
-    }
-    .card-timestamp-info-row.reopened {
-      background-color: #FFF0F5;
-      color: #C71585;
-    }
-    .card-timestamp-info-row.closed {
-      background-color: #E8F5E9;
-      color: #2E7D32;
-    }
-    .card-timestamp-info-row.edited {
-      background-color: #ECEFF1;
-      color: #455A64;
-    }
+    .admin-actions-toolbar { display: flex; align-items: center; gap: 24px; flex-wrap: wrap; }
+    .status-buttons-group { display: flex; flex-direction: column; gap: 6px; }
+    .separator-v { width: 1px; height: 40px; background-color: var(--color-border); align-self: center; }
 
     .resolve-action-btn {
       background-color: var(--color-success);
@@ -2865,6 +2031,236 @@ export interface Priority {
       font-weight: 600;
       cursor: pointer;
       display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: background-color 0.2s, transform 0.1s;
+    }
+    .resolve-action-btn:hover:not(:disabled) { background-color: #2E7D32; }
+    .resolve-action-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+    .ticket-resolved-badge-large {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--color-success);
+      font-family: var(--font-heading);
+      font-size: 14px;
+      font-weight: 600;
+    }
+    .transfer-action-btn {
+      background-color: #0288D1;
+      color: white;
+      border: none;
+      border-radius: 8px;
+      padding: 8px 16px;
+      font-family: var(--font-heading);
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: background-color 0.2s, transform 0.1s;
+    }
+    .transfer-action-btn:hover { background-color: #0277BD; }
+
+    /* Agent Stats & Tabs */
+    .agent-stats-row {
+      display: grid;
+      grid-template-columns: repeat(6, 1fr);
+      gap: 16px;
+      margin: 12px 0 24px 0;
+    }
+    .stat-card {
+      background: white;
+      border: 1px solid var(--color-border);
+      border-radius: 12px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      cursor: pointer;
+      box-shadow: 0 2px 4px rgba(0, 0, 0, 0.02);
+      transition: transform 0.2s ease, box-shadow 0.2s ease;
+    }
+    .stat-card:hover { transform: translateY(-2px); box-shadow: 0 4px 8px rgba(0, 0, 0, 0.04); }
+    .stat-card .stat-label { font-family: var(--font-body); font-size: 13px; color: var(--color-text-muted); font-weight: 500; }
+    .stat-card .stat-value { font-family: var(--font-heading); font-size: 28px; font-weight: 700; line-height: 1; }
+    .stat-card.total .stat-value { color: #37474F; }
+    .stat-card.abiertos .stat-value { color: #2E9E7A; }
+    .stat-card.progreso .stat-value { color: #E07B00; }
+    .stat-card.reabiertos .stat-value { color: #C2185B; }
+    .stat-card.transferidos .stat-value { color: #1565C0; }
+    .stat-card.resueltos .stat-value { color: #455A64; }
+
+    .agent-tabs-container {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      margin-bottom: 16px;
+      padding: 0 4px;
+      width: 100%;
+    }
+    .funnel-icon { color: #90A4AE; font-size: 20px; flex-shrink: 0; margin-left: 4px; }
+    .agent-tabs { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    .agent-tab-btn {
+      padding: 6px 16px;
+      border: 1px solid #E0E0E0;
+      background: white;
+      font-family: var(--font-body);
+      font-size: 13px;
+      font-weight: 500;
+      color: #546E7A;
+      cursor: pointer;
+      border-radius: 20px;
+      transition: all 0.2s ease;
+    }
+    .agent-tab-btn:hover { border-color: #B0BEC5; color: #37474F; background-color: #F5F7F8; }
+    .agent-tab-btn.active { background-color: #2C2A38; color: white; border-color: #2C2A38; font-weight: 600; }
+
+    .agent-search-bar {
+      display: flex;
+      align-items: center;
+      background-color: #FAFAFA;
+      border: 1.5px solid var(--color-border);
+      border-radius: 20px;
+      padding: 0 16px;
+      height: 40px;
+      gap: 8px;
+      width: 320px;
+      flex-shrink: 0;
+    }
+    .agent-search-bar:focus-within { border-color: var(--color-accent-teal); }
+    .agent-search-bar input {
+      border: none;
+      background: transparent;
+      outline: none;
+      font-family: var(--font-body);
+      font-size: 14px;
+      color: var(--color-text-primary);
+      width: 100%;
+    }
+    .agent-search-bar .search-icon { color: var(--color-text-secondary); font-size: 20px; }
+
+    /* User Filters */
+    .user-filters-container {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px;
+      margin: 16px 0;
+      background-color: var(--color-bg-secondary);
+      padding: 10px 14px;
+      border-radius: var(--radius-card);
+      border: 1px solid var(--color-border);
+    }
+    .user-search-bar {
+      display: flex;
+      align-items: center;
+      background-color: var(--color-bg-primary);
+      border: 1.5px solid var(--color-border);
+      border-radius: 20px;
+      padding: 0 12px;
+      height: 34px;
+      gap: 6px;
+      flex: 2;
+      min-width: 250px;
+    }
+    .user-search-bar:focus-within { border-color: var(--color-accent-teal); }
+    .user-search-bar input {
+      border: none;
+      background: transparent;
+      outline: none;
+      font-family: var(--font-body);
+      font-size: 13px;
+      color: var(--color-text-primary);
+      width: 100%;
+    }
+    .user-search-bar .search-icon { color: var(--color-text-muted); font-size: 18px; }
+    .user-search-bar .clear-search-btn {
+      background: transparent;
+      border: none;
+      color: var(--color-text-muted);
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      padding: 2px;
+      border-radius: 50%;
+    }
+    .user-filter-controls { display: flex; align-items: center; gap: 12px; flex: 3; flex-wrap: wrap; }
+    .user-filter-controls .filter-group { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 160px; }
+    .user-filter-controls label { font-size: 10px; font-weight: 700; color: var(--color-text-muted); text-transform: uppercase; white-space: nowrap; }
+    .user-filter-controls .select-wrapper {
+      position: relative;
+      display: flex;
+      align-items: center;
+      background-color: var(--color-bg-primary);
+      border: 1.5px solid var(--color-border);
+      border-radius: 6px;
+      height: 32px;
+      padding: 0 8px;
+      flex: 1;
+    }
+    .user-filter-controls .select-icon { color: var(--color-text-muted); font-size: 16px; margin-right: 4px; pointer-events: none; }
+    .user-filter-controls select {
+      border: none;
+      background: transparent;
+      outline: none;
+      font-family: var(--font-body);
+      font-size: 12.5px;
+      color: var(--color-text-primary);
+      width: 100%;
+      cursor: pointer;
+      appearance: none;
+      padding-right: 20px;
+    }
+    .user-filter-controls .select-wrapper::after {
+      content: 'expand_more';
+      font-family: 'Material Icons';
+      position: absolute;
+      right: 8px;
+      color: var(--color-text-muted);
+      font-size: 16px;
+      pointer-events: none;
+    }
+    .user-filter-controls .clear-filters-btn {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      background-color: transparent;
+      border: 1.5px solid var(--color-error);
+      color: var(--color-error);
+      padding: 0 12px;
+      height: 32px;
+      border-radius: 6px;
+      font-weight: 600;
+      font-size: 12px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .user-filter-controls .clear-filters-btn:hover { background-color: var(--color-error); color: white; }
+
+    .new-ticket-badge {
+      background-color: var(--bot-orange);
+      color: white;
+      font-size: 10px;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 12px;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+    }
+
+    .system-comment-notice {
+      align-self: center;
+      background-color: #E3F2FD;
+      border: 1px solid #BBDEFB;
+      border-radius: 8px;
+      padding: 10px 16px;
+      color: #0D47A1;
+      font-family: var(--font-body);
+      font-size: 13px;
+      font-weight: 500;
+      display: flex;
       align-items: center;
       gap: 6px;
       transition: background-color 0.2s, transform 0.1s;
@@ -2891,234 +2287,116 @@ export interface Priority {
       font-weight: 600;
     }
 
-    /* Modal Overlay Styles */
-    .transfer-modal-overlay {
+    /* Confirm & Success Modals */
+    .confirm-modal-overlay, .success-overlay {
       position: fixed;
       top: 0;
       left: 0;
       width: 100vw;
       height: 100vh;
-      background-color: rgba(0, 0, 0, 0.4);
-      display: flex;
-      justify-content: center;
-      align-items: center;
-      z-index: 1000;
+      background-color: rgba(51, 49, 67, 0.5);
       backdrop-filter: blur(4px);
+      z-index: 9999;
+      display: flex;
+      align-items: center;
+      justify-content: center;
     }
-    
-    .transfer-modal-container {
+    .confirm-modal-container {
       background-color: #ffffff;
-      width: 600px;
-      max-width: 95%;
-      max-height: 95vh;
+      width: 380px;
+      max-width: 90%;
       border-radius: 16px;
-      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.15);
-      padding: 20px;
+      box-shadow: 0 10px 30px rgba(51, 49, 67, 0.15);
+      padding: 24px;
       display: flex;
       flex-direction: column;
-      font-family: 'DM Sans', sans-serif;
-      box-sizing: border-box;
-    }
-    
-    .transfer-modal-header {
-      display: flex;
-      justify-content: space-between;
       align-items: center;
-      margin-bottom: 8px;
+      gap: 16px;
+      border: 1px solid var(--color-border);
     }
-    
-    .transfer-modal-header h3 {
-      font-size: 20px;
-      font-weight: 700;
-      color: #1a202c;
-      margin: 0;
-    }
-    
-    .close-modal-btn {
-      background: none;
-      border: none;
-      cursor: pointer;
-      color: #718096;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      padding: 4px;
-      border-radius: 50%;
-      transition: background-color 0.2s;
-    }
-    
-    .close-modal-btn:hover {
-      background-color: #f7fafc;
-      color: #2d3748;
-    }
-    
-    .transfer-modal-subtitle {
-      color: #718096;
-      font-size: 14px;
-      margin-top: 0;
-      margin-bottom: 12px;
-      text-align: left;
-    }
-    
-    .transfer-search-container {
-      position: relative;
-      margin-bottom: 12px;
-    }
-    
-    .transfer-search-container .search-icon {
-      position: absolute;
-      left: 12px;
-      top: 50%;
-      transform: translateY(-50%);
-      color: #a0aec0;
-      font-size: 18px;
-    }
-    
-    .transfer-search-container input {
-      width: 100%;
-      padding: 8px 12px 8px 36px;
-      border: 1px solid #e2e8f0;
-      border-radius: 10px;
-      font-size: 14px;
-      outline: none;
-      transition: border-color 0.2s, box-shadow 0.2s;
-      box-sizing: border-box;
-    }
-    
-    .transfer-search-container input:focus {
-      border-color: #3182ce;
-      box-shadow: 0 0 0 3px rgba(66, 153, 225, 0.15);
-    }
-    
-    .transfer-tags-container {
-      display: flex;
-      gap: 6px;
-      flex-wrap: wrap;
-      margin-bottom: 10px;
-    }
-    
-    .tag-chip-btn {
-      background-color: #f7fafc;
-      border: 1px solid #e2e8f0;
-      border-radius: 16px;
-      padding: 5px 12px;
-      font-size: 12px;
-      font-weight: 500;
-      color: #4a5568;
-      cursor: pointer;
-      transition: all 0.2s;
-    }
-    
-    .tag-chip-btn:hover {
-      background-color: #edf2f7;
-      color: #2d3748;
-    }
-    
-    .tag-chip-btn.active {
-      background-color: #1a202c;
-      color: #ffffff;
-      border-color: #1a202c;
-    }
-    
-    .status-filters-container {
-      display: flex;
-      gap: 12px;
-      margin-bottom: 12px;
-      font-size: 13px;
-    }
-    
-    .status-filter-btn {
-      background: none;
-      border: none;
-      cursor: pointer;
-      display: flex;
-      align-items: center;
-      gap: 4px;
-      padding: 4px 8px;
-      border-radius: 6px;
-      color: #718096;
-      font-weight: 500;
-      transition: background-color 0.2s;
-    }
-    
-    .status-filter-btn:hover {
-      background-color: #f7fafc;
-    }
-    
-    .status-filter-btn.active {
-      background-color: #edf2f7;
-      color: #2d3748;
-    }
-    
-    .status-dot {
-      width: 8px;
-      height: 8px;
-      border-radius: 50%;
-      display: inline-block;
-    }
-    
-    .status-dot.green {
-      background-color: #48bb78;
-    }
-    
-    .status-dot.gray {
-      background-color: #a0aec0;
-    }
-    
-    .transfer-agents-list {
+    .confirm-modal-content { text-align: center; display: flex; flex-direction: column; align-items: center; gap: 12px; }
+    .confirm-modal-icon { font-size: 48px; color: var(--color-success); background-color: rgba(76, 175, 130, 0.1); padding: 12px; border-radius: 50%; }
+    .confirm-modal-icon.blue-icon { color: var(--bot-blue); background-color: rgba(64, 141, 243, 0.1); }
+    .confirm-modal-content h3 { font-size: 20px; font-weight: 700; color: var(--color-text-primary); margin: 0; font-family: var(--font-heading); }
+    .confirm-modal-content p { font-size: 13.5px; color: var(--color-text-muted); line-height: 1.5; margin: 0; font-family: var(--font-body); }
+    .confirm-modal-actions { display: flex; gap: 12px; width: 100%; margin-top: 8px; }
+    .confirm-modal-actions button {
       flex: 1;
-      overflow-y: auto;
-      border: 1px solid #e2e8f0;
-      border-radius: 12px;
-      margin-bottom: 12px;
-      max-height: 120px;
-      min-height: 90px;
-    }
-    
-    .agent-transfer-row {
-      display: flex;
-      align-items: center;
-      padding: 8px 16px;
+      height: 40px;
+      border-radius: 20px;
+      font-weight: 600;
+      font-size: 13.5px;
+      font-family: var(--font-heading);
       cursor: pointer;
-      border-bottom: 1px solid #f7fafc;
-      transition: background-color 0.2s;
+      border: none;
     }
-    
-    .agent-transfer-row:last-child {
-      border-bottom: none;
+    .cancel-confirm-btn { background-color: var(--color-bg-secondary); border: 1px solid var(--color-border) !important; color: var(--color-text-primary); }
+    .accept-confirm-btn { background-color: var(--color-success); color: white; }
+    .accept-confirm-btn.blue-btn, .success-actions .accept-btn.blue-btn { background-color: var(--bot-blue); }
+
+    .success-dialog {
+      background-color: var(--color-bg-primary, #fff);
+      padding: 32px;
+      border-radius: 16px;
+      width: 90%;
+      max-width: 450px;
+      text-align: center;
+      box-shadow: 0 10px 25px rgba(0, 0, 0, 0.2);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 16px;
     }
-    
-    .agent-transfer-row:hover {
-      background-color: #f7fafc;
+    .success-icon { font-size: 54px; color: var(--color-success, #2E9E7A); }
+    .info-dialog-icon { font-size: 54px; color: var(--bot-blue); }
+    .success-dialog h4 { margin: 0; font-family: var(--font-heading); font-size: 20px; font-weight: 700; color: var(--color-text-primary); }
+    .clarification-text { margin: 0; font-family: var(--font-body); font-size: 14px; line-height: 1.6; color: var(--color-text-secondary); }
+    .success-actions { margin-top: 8px; width: 100%; }
+    .success-actions .accept-btn {
+      width: 100%;
+      height: 44px;
+      background-color: var(--color-accent-teal);
+      color: white;
+      border: none;
+      border-radius: var(--radius-button, 8px);
+      font-family: var(--font-heading);
+      font-weight: 600;
+      font-size: 15px;
+      cursor: pointer;
     }
-    
-    .agent-transfer-row.selected {
-      background-color: #ebf8ff;
-    }
-    
-    .agent-transfer-row.disabled {
-      cursor: not-allowed;
-      opacity: 0.65;
-    }
-    
-    .agent-avatar-circle {
-      width: 34px;
-      height: 34px;
-      border-radius: 50%;
-      background-color: #2d3748;
-      color: #ffffff;
+
+    /* Toast */
+    .toast-notification {
+      position: fixed;
+      bottom: 24px;
+      right: 24px;
+      background-color: var(--color-bg-primary);
+      border: 1px solid var(--color-border);
+      border-left: 4px solid var(--bot-blue);
+      border-radius: 12px;
+      padding: 16px;
+      box-shadow: var(--shadow-bot-chat);
+      z-index: 10000;
       display: flex;
       align-items: center;
-      justify-content: center;
-      font-weight: bold;
-      font-size: 14px;
-      position: relative;
-      margin-right: 12px;
+      gap: 12px;
+      cursor: pointer;
+      max-width: 380px;
+      transition: all 0.2s ease;
     }
-    
-    .avatar-status-dot {
-      width: 10px;
-      height: 10px;
+    .toast-notification.chatbot-open { bottom: 600px; }
+    .toast-icon { color: var(--bot-blue); font-size: 24px; background-color: rgba(64, 141, 243, 0.1); padding: 8px; border-radius: 50%; }
+    .toast-content { display: flex; flex-direction: column; gap: 4px; padding-right: 8px; }
+    .toast-title { font-family: var(--font-heading); font-weight: 700; font-size: 13px; color: var(--color-text-primary); }
+    .toast-text { font-family: var(--font-body); font-size: 12px; color: var(--color-text-muted); line-height: 1.4; }
+    .toast-close {
+      background: none;
+      border: none;
+      cursor: pointer;
+      color: var(--color-text-muted);
+      padding: 4px;
+      display: flex;
+      align-items: center;
       border-radius: 50%;
       border: 2px solid #ffffff;
       position: absolute;
@@ -4171,7 +3449,6 @@ export interface Priority {
     }
   `]
 })
-
 export class TicketsTabComponent implements OnInit {
   private ticketService = inject(TicketService);
   private authService = inject(AuthService);
@@ -4188,6 +3465,7 @@ export class TicketsTabComponent implements OnInit {
   isTransferring = signal<boolean>(false);
 
   @ViewChild('commentsList') commentsList?: ElementRef<HTMLDivElement>;
+  @Output() ticketSelected = new EventEmitter<Ticket>();
 
   scrollToBottom(): void {
     setTimeout(() => {
@@ -4522,456 +3800,217 @@ export class TicketsTabComponent implements OnInit {
   });
 
 
-  @Output() ticketSelected = new EventEmitter<Ticket>();
+  innerViewMode = signal<ViewMode>('create');
+  previousListMode = signal<'list' | 'archived'>('list');
+  selectedTicket = signal<Ticket | null>(null);
 
-  innerViewMode = signal<'create' | 'list' | 'detail' | 'archived'>('create');
+  currentUserRole = computed(() => (this.authService.currentUser()?.role || '').toLowerCase());
+  isUserRole = computed(() => this.currentUserRole() === 'user');
+  currentUserId = computed(() => this.authService.currentUser()?.id || '');
+  isChatOpen = computed(() => this.ticketService.isChatOpen());
+
   showInitialLoading = computed(() => {
     const user = this.authService.currentUser();
     const urlView = this.route.snapshot.queryParams['view'];
     return !!user && !urlView && !this.ticketService.ticketsLoaded() && !this.initialViewDecided();
   });
 
-  selectedTicket = signal<Ticket | null>(null);
-  currentUserRole = computed(() => this.authService.currentUser()?.role || '');
-  currentUserId = computed(() => this.authService.currentUser()?.id || '');
-
-  // Form controls
+  // Catalogs & form state
   ticketForm!: FormGroup;
   isSubmitting = signal(false);
   isDragOver = signal(false);
-
-  // Autocomplete variables
-  institutions = signal<Institution[]>([]);
+  institutions = signal<InstitutionOption[]>([]);
   institutionQuery = signal('');
+  priorities = signal<PriorityOption[]>([]);
+  selectedPriority = signal<string>('Media');
+  systemTags = signal<TagOption[]>([]);
+  selectedTags = signal<string[]>([]);
+  attachments = signal<string[]>([]);
+  agentsList = signal<AgentSummary[]>([]);
 
   filteredInstitutions = computed(() => {
     const q = this.institutionQuery().toLowerCase();
-    const currentInst = this.institutions();
-    if (!q) return currentInst;
-    return currentInst.filter(opt => opt.name.toLowerCase().includes(q));
+    const list = this.institutions();
+    return q ? list.filter(opt => opt.name.toLowerCase().includes(q)) : list;
   });
 
-  // Priority chip signal
-  selectedPriority = signal<string>('Media');
-  priorities = signal<Priority[]>([]);
+  // Filters & local tracking
+  archivedTicketIds = signal<string[]>([]);
+  readTicketIds = signal<string[]>([]);
+  lastSeenMessageTimes = signal<Record<string, string>>({});
+  selectedStatusFilter = signal<StatusFilter>('todos');
+  searchQuery = signal('');
+  userSort = signal<UserSortOption>('recent');
+  userStatusFilter = signal<'all' | 'no_response' | 'in_progress' | 'open' | 'resolved'>('all');
+  userTagFilter = signal<string>('all');
 
-  // Tag chips configurations
-  availableTags = ['Acceso', 'Turnos', 'Historia Clínica', 'Facturación', 'Otro'];
-  selectedTags = signal<string[]>([]);
-
-  // Attached files list
-  attachments = signal<string[]>([]);
-
-  cleanTagName(str: string): string {
-    return (str || '')
-      .toLowerCase()
-      .normalize("NFD")
-      .replace(/[\u0300-\u036f]/g, "")
-      .trim();
-  }
-
-  // Get active tickets list from service with custom sorting and filters
-  ticketsList = computed(() => {
-    const all = this.ticketService.tickets();
-    const role = this.currentUserRole();
-    const query = this.searchQuery().toLowerCase().trim();
-    const filter = this.selectedStatusFilter();
-    const currentUserId = this.authService.currentUser()?.id || '';
-
-    if (this.innerViewMode() === 'archived') {
-      let archivedFiltered = all.filter(t => t.status === 'resuelto' && this.isTicketArchived(t));
-      if (role !== 'user') {
-        archivedFiltered = archivedFiltered.filter(t => t.assigned_to === currentUserId);
-      }
-
-      if (role === 'user') {
-        if (query) {
-          archivedFiltered = archivedFiltered.filter(t =>
-            t.title.toLowerCase().includes(query) ||
-            t.description.toLowerCase().includes(query)
-          );
-        }
-        const tagFilter = this.userTagFilter();
-        if (tagFilter !== 'all') {
-          const cleanFilter = this.cleanTagName(tagFilter);
-          archivedFiltered = archivedFiltered.filter(t =>
-            t.tags.some(tag => this.cleanTagName(tag) === cleanFilter)
-          );
-        }
-
-        const sortVal = this.userSort();
-        return [...archivedFiltered].sort((a, b) => {
-          if (sortVal === 'oldest') {
-            return new Date(a.created_at).getTime() - new Date(b.created_at).getTime();
-          } else if (sortVal === 'priority') {
-            const getPriorityWeight = (prio: string) => {
-              switch (prio) {
-                case 'Crítica': return 4;
-                case 'Alta': return 3;
-                case 'Media': return 2;
-                case 'Baja': return 1;
-                default: return 0;
-              }
-            };
-            const weightA = getPriorityWeight(a.priority);
-            const weightB = getPriorityWeight(b.priority);
-            if (weightA !== weightB) {
-              return weightB - weightA;
-            }
-            return new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
-          } else {
-            return new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
-          }
-        });
-      } else {
-        if (query) {
-          archivedFiltered = archivedFiltered.filter(t =>
-            t.title.toLowerCase().includes(query) ||
-            t.description.toLowerCase().includes(query) ||
-            t.institution.toLowerCase().includes(query)
-          );
-        }
-        return [...archivedFiltered].sort((a, b) => {
-          const dateA = a.updated_at ? new Date(a.updated_at).getTime() : new Date(a.created_at).getTime();
-          const dateB = b.updated_at ? new Date(b.updated_at).getTime() : new Date(b.created_at).getTime();
-          return dateB - dateA;
-        });
-      }
-    }
-
-    let filtered = this.activeTickets();
-
-    if (role === 'user') {
-      if (query) {
-        filtered = filtered.filter(t =>
-          t.title.toLowerCase().includes(query) ||
-          t.description.toLowerCase().includes(query)
-        );
-      }
-
-      const statusFilter = this.userStatusFilter();
-      if (statusFilter === 'open') {
-        filtered = filtered.filter(t => t.status === 'abierto');
-      } else if (statusFilter === 'in_progress') {
-        filtered = filtered.filter(t => t.status === 'en_progreso' || t.status === 'transferido' || t.status === 'reabierto');
-      } else if (statusFilter === 'resolved') {
-        filtered = filtered.filter(t => t.status === 'resuelto');
-      }
-
-      const tagFilter = this.userTagFilter();
-      if (tagFilter !== 'all') {
-        const cleanFilter = this.cleanTagName(tagFilter);
-        filtered = filtered.filter(t =>
-          t.tags.some(tag => this.cleanTagName(tag) === cleanFilter)
-        );
-      }
-
-      const sortVal = this.userSort();
-      return [...filtered].sort((a, b) => {
-        if (sortVal === 'oldest') {
-          return new Date(a.created_at).getTime() - new Date(b.created_at).getTime();
-        } else if (sortVal === 'priority') {
-          const getPriorityWeight = (prio: string) => {
-            switch (prio) {
-              case 'Crítica': return 4;
-              case 'Alta': return 3;
-              case 'Media': return 2;
-              case 'Baja': return 1;
-              default: return 0;
-            }
-          };
-          const weightA = getPriorityWeight(a.priority);
-          const weightB = getPriorityWeight(b.priority);
-          if (weightA !== weightB) {
-            return weightB - weightA;
-          }
-          return new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
-        } else {
-          return new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
-        }
-      });
-    } else {
-      // Agent status tab filters
-      if (filter === 'abierto') {
-        filtered = filtered.filter(t => t.status === 'abierto' && !t.assigned_to);
-      } else if (filter === 'en_progreso') {
-        filtered = filtered.filter(t => t.assigned_to === currentUserId && t.status === 'en_progreso');
-      } else if (filter === 'reabierto') {
-        filtered = filtered.filter(t => t.assigned_to === currentUserId && t.status === 'reabierto');
-      } else if (filter === 'transferido') {
-        filtered = filtered.filter(t => t.assigned_to === currentUserId && t.status === 'transferido');
-      } else if (filter === 'resuelto') {
-        filtered = filtered.filter(t => t.assigned_to === currentUserId && t.status === 'resuelto');
-      }
-
-      // Search query filtering
-      if (query) {
-        filtered = filtered.filter(t =>
-          t.title.toLowerCase().includes(query) ||
-          t.description.toLowerCase().includes(query) ||
-          t.institution.toLowerCase().includes(query) ||
-          t.user_id.toLowerCase().includes(query)
-        );
-      }
-    }
-
-    // Sort: Nuevo at the top, then abierto -> reabierto -> en_progreso/transferido -> resuelto/cerrado
-    return [...filtered].sort((a, b) => {
-      const getStatusScore = (t: Ticket) => {
-        const isNew = role !== 'user' && this.isTicketNew(t);
-        if (isNew) return 1;
-
-        const hasResponse = this.hasUnreadResponse(t);
-        if (hasResponse) return 2;
-
-        switch (t.status) {
-          case 'abierto': return 3;
-          case 'reabierto': return 4;
-          case 'en_progreso':
-          case 'transferido': return 5;
-          case 'resuelto': return 6;
-          default: return 7;
-        }
-      };
-
-      const scoreA = getStatusScore(a);
-      const scoreB = getStatusScore(b);
-
-      if (scoreA !== scoreB) {
-        return scoreA - scoreB;
-      }
-
-      const dateA = a.updated_at ? new Date(a.updated_at).getTime() : new Date(a.created_at).getTime();
-      const dateB = b.updated_at ? new Date(b.updated_at).getTime() : new Date(b.created_at).getTime();
-      return dateB - dateA;
-    });
-  });
-
-  initReadTickets(userId: string): void {
-    try {
-      const stored = localStorage.getItem(`read_ticket_ids_${userId}`);
-      if (stored) {
-        this.readTicketIds.set(JSON.parse(stored));
-      } else {
-        const legacy = localStorage.getItem('read_ticket_ids');
-        if (legacy) {
-          this.readTicketIds.set(JSON.parse(legacy));
-        } else {
-          this.readTicketIds.set([]);
-        }
-      }
-    } catch (e) {
-      console.error('Error reading read_ticket_ids:', e);
-      this.readTicketIds.set([]);
-    }
-  }
-
-  initLastSeenTimes(userId: string): void {
-    try {
-      const stored = localStorage.getItem(`last_seen_message_times_${userId}`);
-      if (stored) {
-        this.lastSeenMessageTimes.set(JSON.parse(stored));
-      } else {
-        this.lastSeenMessageTimes.set({});
-      }
-    } catch (e) {
-      console.error('Error reading last_seen_message_times:', e);
-    }
-  }
-
-  markTicketMessagesAsSeen(ticketId: string, lastMsgTime: Date): void {
-    const user = this.authService.currentUser();
-    if (!user) return;
-
-    // Check if the current user is the one who should see notifications for this ticket
-    // If they are an agent but not the assigned agent, we don't need to mark it as read for them!
-    const ticket = this.ticketService.tickets().find(t => t.id === ticketId);
-    if (ticket) {
-      const userRole = user.role;
-      const isOwnerOrAssigned = (userRole === 'user' && ticket.user_id === user.username) ||
-        (userRole !== 'user' && ticket.assigned_to === user.id);
-      if (!isOwnerOrAssigned) {
-        // If a curious agent is viewing a ticket that is not assigned to them, do not mark as seen
-        return;
-      }
-    }
-
-    const times = { ...this.lastSeenMessageTimes() };
-    times[ticketId] = lastMsgTime.toISOString();
-    this.lastSeenMessageTimes.set(times);
-    try {
-      localStorage.setItem(`last_seen_message_times_${user.id}`, JSON.stringify(times));
-    } catch (e) {
-      console.error('Error saving last_seen_message_times:', e);
-    }
-    // Also if this ticket is currently showing in the toast, clear the toast
-    if (this.toastTicketId() === ticketId) {
-      this.toastMessage.set(null);
-      this.toastTicketId.set(null);
-    }
-  }
-
-  hasUnreadResponse(ticket: Ticket): boolean {
-    if (ticket.status === 'resuelto') return false;
-    if (!ticket.messages || ticket.messages.length === 0) return false;
-
-    const lastMsg = ticket.messages[ticket.messages.length - 1];
-    const userRole = this.currentUserRole();
-    const currentUserId = this.authService.currentUser()?.id || '';
-
-    if (userRole === 'user') {
-      // Regular user: any message not from 'user' and not from 'system' is a response
-      const isResponse = lastMsg.role !== 'user' && lastMsg.role !== 'system';
-      if (!isResponse) return false;
-
-      const lastSeen = this.lastSeenMessageTimes()[ticket.id];
-      if (!lastSeen) return true;
-      return new Date(lastMsg.created_at).getTime() > new Date(lastSeen).getTime();
-    } else {
-      // Agent/Support:
-      // 1. "abierto" status does not carry "nueva respuesta" (it's handled by "nuevo" badge)
-      if (ticket.status === 'abierto') return false;
-
-      // 2. Must be assigned to the current agent
-      if (!ticket.assigned_to || ticket.assigned_to !== currentUserId) return false;
-
-      // 3. Last message must be from the user
-      const isResponse = lastMsg.role === 'user';
-      if (!isResponse) return false;
-
-      const lastSeen = this.lastSeenMessageTimes()[ticket.id];
-      if (!lastSeen) return true;
-      return new Date(lastMsg.created_at).getTime() > new Date(lastSeen).getTime();
-    }
-  }
-
-  goToTicketFromToast(): void {
-    const ticketId = this.toastTicketId();
-    if (ticketId) {
-      const t = this.ticketService.tickets().find(x => x.id === ticketId);
-      if (t) {
-        this.onSelectTicket(t);
-      }
-    }
-    this.toastMessage.set(null);
-    this.toastTicketId.set(null);
-  }
-
-  closeToast(event: Event): void {
-    event.stopPropagation();
-    this.toastMessage.set(null);
-    this.toastTicketId.set(null);
-  }
-
-  isTicketNew(ticket: Ticket): boolean {
-    if (ticket.status !== 'abierto') return false;
-    if (ticket.assigned_to) return false;
-    if (this.isTicketRead(ticket.id)) return false;
-    const hasAgentReply = ticket.messages?.some(m => m.role === 'agent') || false;
-    return !hasAgentReply;
-  }
-
-  isTicketRead(ticketId: string): boolean {
-    return this.readTicketIds().includes(ticketId);
-  }
-
-  markTicketAsRead(ticketId: string): void {
-    const user = this.authService.currentUser();
-    if (!user) return;
-
-    if (!this.readTicketIds().includes(ticketId)) {
-      const updated = [...this.readTicketIds(), ticketId];
-      this.readTicketIds.set(updated);
-      try {
-        localStorage.setItem(`read_ticket_ids_${user.id}`, JSON.stringify(updated));
-      } catch (e) {
-        console.error('Error saving read_ticket_ids:', e);
-      }
-    }
-  }
-
-  // Inline editing signals
-  isEditing = signal(false);
-  editDescription = '';
-  editPriority = 'Media';
-
-  // Popups signals
+  // Modals & popups
+  showKbPopup = signal(false);
+  showTransferModal = signal(false);
+  ticketToTransfer = signal<Ticket | null>(null);
+  showResolveConfirmModal = signal(false);
+  ticketToResolveId = signal('');
+  showPriorityConfirmModal = signal(false);
+  pendingPriorityChange = signal<{ ticketId: string; newPriority: string; selectEl: HTMLSelectElement } | null>(null);
   showCreateSuccess = signal(false);
   showReopenInfo = signal(false);
   showTransferSuccess = signal(false);
 
-  // Comments signals
+  // Inline editing & comments
+  isEditing = signal(false);
+  editDescription = '';
+  editPriority = 'Media';
   newCommentText = '';
   isSendingComment = signal(false);
-  ticketComments = computed(() => {
-    const t = this.selectedTicket();
-    return t ? t.messages || [] : [];
+  ticketComments = computed(() => this.selectedTicket()?.messages || []);
+
+  // Toast getters delegating to TicketService
+  get toastMessage() { return this.ticketService.toastMessage; }
+  get toastTicketId() { return this.ticketService.toastTicketId; }
+  get toastTitle() { return this.ticketService.toastTitle; }
+
+  private readonly notifiedMessageIds = new Set<string>();
+  private readonly previousTicketsMap = new Map<
+    string,
+    { priority: string; status: string; assigned_to?: string; close_requested?: boolean }
+  >();
+  private isFirstLoad = true;
+  private lastUserId: string | null = null;
+
+  activeTickets = computed(() => {
+    const all = this.ticketService.tickets();
+    const isUser = this.isUserRole();
+    const userId = this.currentUserId();
+    return all.filter(t => {
+      if (t.status === 'resuelto' && this.isTicketArchived(t)) {
+        return isUser ? false : t.assigned_to !== userId;
+      }
+      return true;
+    });
   });
 
-  agentsList = signal<any[]>([]);
+  statsTotal = computed(() => this.activeTickets().length);
+  statsAbiertos = computed(() => this.activeTickets().filter(t => t.status === 'abierto' && !t.assigned_to).length);
+  statsProgreso = computed(() => this.activeTickets().filter(t => t.status === 'en_progreso' && t.assigned_to === this.currentUserId()).length);
+  statsReabiertos = computed(() => this.activeTickets().filter(t => t.status === 'reabierto' && t.assigned_to === this.currentUserId()).length);
+  statsTransferidos = computed(() => this.activeTickets().filter(t => t.status === 'transferido' && t.assigned_to === this.currentUserId()).length);
+  statsResueltos = computed(() => this.activeTickets().filter(t => t.status === 'resuelto' && t.assigned_to === this.currentUserId()).length);
+
+  userTags = computed(() => {
+    if (!this.isUserRole()) return [];
+    const isArchivedMode = this.innerViewMode() === 'archived';
+    const relevant = this.ticketService.tickets().filter(t => {
+      const archived = t.status === 'resuelto' && this.isTicketArchived(t);
+      return isArchivedMode ? archived : !archived;
+    });
+
+    const unique: string[] = [];
+    const seen = new Set<string>();
+    for (const ticket of relevant) {
+      for (const tag of ticket.tags || []) {
+        const cleaned = this.cleanTagName(tag);
+        if (!seen.has(cleaned)) {
+          seen.add(cleaned);
+          unique.push(tag);
+        } else {
+          const idx = unique.findIndex(existing => this.cleanTagName(existing) === cleaned);
+          if (idx !== -1 && tag.includes('ó') && !unique[idx].includes('ó')) {
+            unique[idx] = tag;
+          }
+        }
+      }
+    }
+    return unique.sort((a, b) => a.localeCompare(b));
+  });
+
+  hasActiveUserFilters = computed(() => {
+    const isArchived = this.innerViewMode() === 'archived';
+    return (
+      this.searchQuery() !== '' ||
+      this.userSort() !== 'recent' ||
+      (!isArchived && this.userStatusFilter() !== 'all') ||
+      this.userTagFilter() !== 'all'
+    );
+  });
+
+  ticketsList = computed(() => {
+    const all = this.ticketService.tickets();
+    const isUser = this.isUserRole();
+    const query = this.searchQuery().toLowerCase().trim();
+    const filter = this.selectedStatusFilter();
+    const userId = this.currentUserId();
+
+    if (this.innerViewMode() === 'archived') {
+      let archived = all.filter(t => t.status === 'resuelto' && this.isTicketArchived(t));
+      if (!isUser) {
+        archived = archived.filter(t => t.assigned_to === userId);
+      }
+      if (isUser) {
+        return this.filterAndSortUserTickets(archived, query, false);
+      }
+      if (query) {
+        archived = archived.filter(
+          t =>
+            t.title.toLowerCase().includes(query) ||
+            t.description.toLowerCase().includes(query) ||
+            t.institution.toLowerCase().includes(query)
+        );
+      }
+      return [...archived].sort((a, b) => b.updated_at.getTime() - a.updated_at.getTime());
+    }
+
+    let filtered = this.activeTickets();
+    if (isUser) {
+      return this.filterAndSortUserTickets(filtered, query, true);
+    }
+
+    if (filter === 'abierto') {
+      filtered = filtered.filter(t => t.status === 'abierto' && !t.assigned_to);
+    } else if (filter !== 'todos') {
+      filtered = filtered.filter(t => t.assigned_to === userId && t.status === filter);
+    }
+
+    if (query) {
+      filtered = filtered.filter(
+        t =>
+          t.title.toLowerCase().includes(query) ||
+          t.description.toLowerCase().includes(query) ||
+          t.institution.toLowerCase().includes(query) ||
+          t.user_id.toLowerCase().includes(query)
+      );
+    }
+
+    return [...filtered].sort((a, b) => {
+      const scoreDiff = this.getAgentTicketSortScore(a) - this.getAgentTicketSortScore(b);
+      if (scoreDiff !== 0) return scoreDiff;
+      return b.updated_at.getTime() - a.updated_at.getTime();
+    });
+  });
 
   constructor() {
     this.initForm();
 
-    // Set initial view for agents immediately to avoid flash of user-only create form
     const user = this.authService.currentUser();
     const urlView = this.route.snapshot.queryParams['view'];
-    if (user && !urlView) {
-      if (user.role !== 'user') {
-        this.innerViewMode.set('list');
-        this.initialViewDecided.set(true);
-      }
+    if (user && !urlView && user.role.toLowerCase() !== 'user') {
+      this.innerViewMode.set('list');
+      this.initialViewDecided.set(true);
     }
 
-    // Effect to scroll comments list to bottom when selected ticket or comments change
     effect(() => {
       this.selectedTicket();
       this.ticketComments();
       this.scrollToBottom();
     });
 
-    // Load last seen times and archived tickets when user changes
     effect(() => {
-      const user = this.authService.currentUser();
-      if (user) {
-        this.initLastSeenTimes(user.id);
-        this.initReadTickets(user.id);
-
-        // Load user-scoped archived tickets (by username for database restart persistence)
-        try {
-          const usernameKey = `hsi_archived_tickets_${user.username}`;
-          const savedArchived = localStorage.getItem(usernameKey);
-          if (savedArchived) {
-            this.archivedTicketIds.set(JSON.parse(savedArchived));
-          } else {
-            // Check for user ID-scoped archived tickets (previous version) to migrate
-            const userIdKey = `hsi_archived_tickets_${user.id}`;
-            const userIdArchived = localStorage.getItem(userIdKey);
-            if (userIdArchived) {
-              const ids = JSON.parse(userIdArchived);
-              this.archivedTicketIds.set(ids);
-              localStorage.setItem(usernameKey, userIdArchived);
-            } else {
-              // Check for legacy shared archived tickets to migrate/use
-              const legacyArchived = localStorage.getItem('hsi_archived_tickets');
-              if (legacyArchived) {
-                const legacyIds = JSON.parse(legacyArchived);
-                this.archivedTicketIds.set(legacyIds);
-                // Migrate it to scoped
-                localStorage.setItem(usernameKey, legacyArchived);
-              } else {
-                this.archivedTicketIds.set([]);
-              }
-            }
-          }
-        } catch (e) {
-          console.error('Error reading archived tickets:', e);
-          this.archivedTicketIds.set([]);
-        }
-      }
+      const currentUser = this.authService.currentUser();
+      if (!currentUser) return;
+      this.initLastSeenTimes(currentUser.id);
+      this.initReadTickets(currentUser.id);
+      this.initArchivedTickets(currentUser.id, currentUser.username);
     });
 
-    // Check for new responses and show toast notifications
     effect(() => {
       const tickets = this.ticketService.tickets();
       const user = this.authService.currentUser();
@@ -5145,95 +4184,48 @@ export class TicketsTabComponent implements OnInit {
       }
     });
 
-    //  // Periodic sync interval (5 seconds)
-    // const intervalId = setInterval(() => {
-    //   const user = this.authService.currentUser();
-    //   if (user) {
-    //     this.ticketService.loadTicketsForUser(user.username);
-
-    //     // Also if in detail view, sync details
-    //     const sel = this.selectedTicket();
-    //     if (sel && this.innerViewMode() === 'detail') {
-    //       this.ticketService.getTicketDetails(sel.id).subscribe({
-    //         next: (updatedTicket) => {
-    //           if (!this.isEditing()) {
-    //             const parsed = {
-    //               ...updatedTicket,
-    //               created_at: new Date(updatedTicket.created_at),
-    //               updated_at: new Date(updatedTicket.updated_at),
-    //               closed_at: updatedTicket.closed_at ? new Date(updatedTicket.closed_at) : undefined,
-    //               resolved_at: updatedTicket.resolved_at ? new Date(updatedTicket.resolved_at) : undefined,
-    //               reopened_at: updatedTicket.reopened_at ? new Date(updatedTicket.reopened_at) : undefined,
-    //               messages: updatedTicket.messages ? updatedTicket.messages.map((m: any) => ({
-    //                 ...m,
-    //                 created_at: new Date(m.created_at)
-    //               })) : []
-    //             };
-    //             this.selectedTicket.set(parsed);
-    //           }
-    //         }
-    //       });
-    //     }
-    //   }
-    // }, 5000);
-
-    // this.destroyRef.onDestroy(() => {
-    //   clearInterval(intervalId);
-    // });
-
-
-
-    // Fetch agents list for all users to resolve agent names
     effect(() => {
-      const role = this.currentUserRole();
-      if (role && this.agentsList().length === 0) {
-        this.ticketService.getAgents().subscribe({
-          next: (agents) => this.agentsList.set(agents),
-          error: (err) => console.error('Error loading agents:', err)
-        });
+      if (this.currentUserRole() && this.agentsList().length === 0) {
+        this.ticketService
+          .getAgents()
+          .pipe(takeUntilDestroyed(this.destroyRef))
+          .subscribe({
+            next: agents => this.agentsList.set(agents),
+            error: err => console.error('Error loading agents:', err)
+          });
       }
     });
 
-    // Reactive initial view selection based on ticket loading
     effect(() => {
-      const user = this.authService.currentUser();
+      const currentUser = this.authService.currentUser();
       const loaded = this.ticketService.ticketsLoaded();
-      const urlView = this.route.snapshot.queryParams['view'];
+      const queryView = this.route.snapshot.queryParams['view'];
 
-      if (user && loaded && !urlView && !this.initialViewDecided()) {
+      if (currentUser && loaded && !queryView && !this.initialViewDecided()) {
         this.initialViewDecided.set(true);
-        if (user.role !== 'user') {
-          this.setViewMode('list');
-        } else {
-          if (this.ticketService.tickets().length > 0) {
-            this.setViewMode('list');
-          } else {
-            this.setViewMode('create');
-          }
-        }
+        const defaultMode: ViewMode =
+          currentUser.role.toLowerCase() !== 'user' || this.ticketService.tickets().length > 0
+            ? 'list'
+            : 'create';
+        this.setViewMode(defaultMode);
       }
-    }, { allowSignalWrites: true });
+    });
   }
 
-  ngOnInit() {
+  ngOnInit(): void {
     this.loadInstitutions();
     this.loadPriorities();
     this.loadTags();
 
-    this.route.queryParams.subscribe(params => {
+    this.route.queryParams.pipe(takeUntilDestroyed(this.destroyRef)).subscribe(params => {
       const view = params['view'];
-      if (view === 'create') {
-        this.setViewMode('create');
-      } else if (view === 'archived') {
-        this.setViewMode('archived');
-      } else if (view === 'list') {
-        this.setViewMode('list');
+      if (view === 'create' || view === 'archived' || view === 'list') {
+        this.setViewMode(view);
       }
     });
 
     const user = this.authService.currentUser();
     if (user) {
-      // Disparamos la carga de tickets
       this.ticketService.loadTicketsForUser(user.username);
     }
 
@@ -5306,105 +4298,104 @@ export class TicketsTabComponent implements OnInit {
             this.nowTick.set(Date.now());
             this.selectedTicket.set(parsed);
 
-            // Mark as seen immediately since the user is in detail view of this ticket
-            const lastMsgTime = parsed.messages && parsed.messages.length > 0
-              ? parsed.messages[parsed.messages.length - 1].created_at
-              : new Date();
-            this.markTicketMessagesAsSeen(parsed.id, lastMsgTime);
-          }
-        },
-        error: (err) => {
-          console.warn('Error en polling silencioso del chat:', err);
-        }
-      });
+    const sel = this.selectedTicket();
+    if (sel && this.innerViewMode() === 'detail' && !this.isEditing() && !this.isSendingComment()) {
+      this.ticketService
+        .getTicketDetails(sel.id)
+        .pipe(takeUntilDestroyed(this.destroyRef))
+        .subscribe({
+          next: updated => {
+            const currentCount = sel.messages?.length || 0;
+            const nextCount = updated.messages?.length || 0;
+            const hasChanges =
+              nextCount !== currentCount ||
+              updated.status !== sel.status ||
+              updated.priority !== sel.priority ||
+              updated.assigned_to !== sel.assigned_to ||
+              updated.close_requested !== sel.close_requested;
+
+            if (hasChanges) {
+              this.selectedTicket.set(updated);
+              const lastMsgTime =
+                updated.messages && updated.messages.length > 0
+                  ? updated.messages[updated.messages.length - 1].created_at
+                  : new Date();
+              this.markTicketMessagesAsSeen(updated.id, lastMsgTime);
+            }
+          },
+          error: err => console.warn('Error en polling silencioso del chat:', err)
+        });
     }
 
-    // para que aparezcan los nuevos tickets o cambios de estado al instante
     const user = this.authService.currentUser();
     if (user) {
       this.ticketService.loadTicketsForUser(user.username);
     }
   }
 
-  loadInstitutions() {
-    // Usamos la clave exacta que vimos en el navegador
-    const token = sessionStorage.getItem('hsi_token');
-
-    // Armamos el encabezado con el token
-    const headers = new HttpHeaders().set('Authorization', `Bearer ${token}`);
-
-    this.http.get<Institution[]>('/api/institutions', { headers }).subscribe({
-      next: (data) => {
-        this.institutions.set(data);
-      },
-      error: (err) => {
-        console.error('Error al cargar las instituciones desde la BD:', err);
-      }
-    });
+  loadInstitutions(): void {
+    this.ticketService
+      .getInstitutions()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: data => this.institutions.set(data || []),
+        error: err => console.error('Error al cargar las instituciones:', err)
+      });
   }
 
-  loadPriorities() {
-    const token = sessionStorage.getItem('hsi_token');
-    const headers = new HttpHeaders().set('Authorization', `Bearer ${token}`);
-
-    this.http.get<Priority[]>('/api/priorities', { headers }).subscribe({
-      next: (data) => {
-        this.priorities.set(data);
-      },
-      error: (err) => {
-        console.error('Error al cargar las prioridades desde la BD:', err);
-      }
-    });
+  loadPriorities(): void {
+    this.ticketService
+      .getPriorities()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: data => this.priorities.set(data || []),
+        error: err => console.error('Error al cargar las prioridades:', err)
+      });
   }
 
-  getPriorityClass(name: string): string {
-    if (!name) return 'media';
-    const n = name.toLowerCase();
-    if (n.includes('baja')) return 'baja';
-    if (n.includes('media')) return 'media';
-    if (n.includes('alta')) return 'alta';
-    if (n.includes('urgente') || n.includes('crit') || n.includes('crít')) return 'critica';
-    return 'baja';
+  loadTags(): void {
+    this.ticketService
+      .getTags()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: tags => {
+          if (!tags || tags.length === 0) {
+            this.setMockSystemTags();
+            return;
+          }
+          const seen = new Set<string>();
+          const uniqueTags: TagOption[] = [];
+          for (const tag of tags) {
+            const cleaned = this.cleanTagName(tag.name);
+            if (!seen.has(cleaned)) {
+              seen.add(cleaned);
+              uniqueTags.push(tag);
+            } else {
+              const idx = uniqueTags.findIndex(t => this.cleanTagName(t.name) === cleaned);
+              if (idx !== -1 && tag.name.includes('ó') && !uniqueTags[idx].name.includes('ó')) {
+                uniqueTags[idx] = tag;
+              }
+            }
+          }
+          this.systemTags.set(uniqueTags);
+        },
+        error: err => {
+          console.error('Error loading tags from backend:', err);
+          this.setMockSystemTags();
+        }
+      });
   }
 
-  getPriorityChipClass(name: string): string {
-    if (!name) return 'medium';
-    const n = name.toLowerCase();
-    if (n.includes('baja')) return 'low';
-    if (n.includes('media')) return 'medium';
-    if (n.includes('alta')) return 'high';
-    if (n.includes('crit') || n.includes('crít')) return 'critica';
-    return 'low';
-  }
+  // --- Navigation & Filters ---
 
-  getPriorityEmoji(name: string): string {
-    if (!name) return '🟢';
-    const n = name.toLowerCase();
-    if (n.includes('baja')) return '🟢';
-    if (n.includes('media')) return '🟡';
-    if (n.includes('alta')) return '🟠';
-    if (n.includes('crit') || n.includes('crít')) return '🔴';
-    return '🟢';
-  }
-
-  private initForm(): void {
-    this.ticketForm = this.fb.group({
-      title: ['', [Validators.required, Validators.maxLength(100)]],
-      email: ['', [Validators.required, Validators.email]],
-      institution: ['', Validators.required],
-      description: ['', Validators.required]
-    });
-  }
-
-  setViewMode(mode: 'create' | 'list' | 'detail' | 'archived'): void {
+  setViewMode(mode: ViewMode): void {
     if (mode === 'list' || mode === 'archived') {
       this.previousListMode.set(mode);
     }
     this.innerViewMode.set(mode);
     if (mode !== 'detail') {
       this.isEditing.set(false);
-      const currentUrlView = this.route.snapshot.queryParams['view'];
-      if (currentUrlView !== mode) {
+      if (this.route.snapshot.queryParams['view'] !== mode) {
         this.router.navigate([], {
           relativeTo: this.route,
           queryParams: { view: mode },
@@ -5414,56 +4405,26 @@ export class TicketsTabComponent implements OnInit {
     }
   }
 
-  getTicketArchiveKey(ticket: Ticket): string {
-    const userPart = ticket.creator_email || ticket.user_id || '';
-    const titlePart = ticket.title || '';
-    const instPart = ticket.institution || '';
-    return `key_${userPart}_${titlePart}_${instPart}`.replace(/\s+/g, '_');
+  setStatusFilter(filter: StatusFilter): void {
+    this.selectedStatusFilter.set(filter);
   }
 
-  archiveTicket(ticketId: string): void {
-    const t = this.ticketService.tickets().find(x => x.id === ticketId);
-    if (!t) return;
-    const user = this.authService.currentUser();
-    if (!user || !user.username) return;
-    const archiveKey = this.getTicketArchiveKey(t);
-    const current = this.archivedTicketIds();
-    if (!current.includes(archiveKey)) {
-      const updated = [...current, archiveKey];
-      this.archivedTicketIds.set(updated);
-      try {
-        localStorage.setItem(`hsi_archived_tickets_${user.username}`, JSON.stringify(updated));
-      } catch (e) {
-        console.error('Error saving archived tickets:', e);
-      }
-    }
+  onSearchInput(event: Event): void {
+    this.searchQuery.set((event.target as HTMLInputElement).value);
   }
 
-  unarchiveTicket(ticketId: string): void {
-    const t = this.ticketService.tickets().find(x => x.id === ticketId);
-    if (!t) return;
-    const user = this.authService.currentUser();
-    if (!user || !user.username) return;
-    const archiveKey = this.getTicketArchiveKey(t);
-    const current = this.archivedTicketIds();
-    const updated = current.filter(key => key !== archiveKey && key !== ticketId);
-    this.archivedTicketIds.set(updated);
-    try {
-      localStorage.setItem(`hsi_archived_tickets_${user.username}`, JSON.stringify(updated));
-    } catch (e) {
-      console.error('Error saving archived tickets:', e);
-    }
+  clearSearch(): void {
+    this.searchQuery.set('');
   }
 
-  isTicketArchived(ticketOrId: Ticket | string): boolean {
-    if (typeof ticketOrId === 'string') {
-      const t = this.ticketService.tickets().find(x => x.id === ticketOrId);
-      if (!t) return this.archivedTicketIds().includes(ticketOrId);
-      ticketOrId = t;
-    }
-    const archiveKey = this.getTicketArchiveKey(ticketOrId);
-    return this.archivedTicketIds().includes(archiveKey) || this.archivedTicketIds().includes(ticketOrId.id);
+  clearUserFilters(): void {
+    this.searchQuery.set('');
+    this.userSort.set('recent');
+    this.userStatusFilter.set('all');
+    this.userTagFilter.set('all');
   }
+
+  // --- Create Form ---
 
   showError(field: string): boolean {
     const control = this.ticketForm.get(field);
@@ -5471,8 +4432,7 @@ export class TicketsTabComponent implements OnInit {
   }
 
   onInstitutionInput(event: Event): void {
-    const val = (event.target as HTMLInputElement).value;
-    this.institutionQuery.set(val);
+    this.institutionQuery.set((event.target as HTMLInputElement).value);
   }
 
   onInstitutionSelect(val: string): void {
@@ -5484,23 +4444,20 @@ export class TicketsTabComponent implements OnInit {
     this.selectedPriority.set(p);
   }
 
-  toggleTag(tag: string, selected: boolean): void {
+  toggleTag(tagId: string, selected: boolean): void {
     const current = this.selectedTags();
     if (selected) {
-      if (current.length >= 5) {
-        return;
+      if (current.length < 5) {
+        this.selectedTags.set([...current, tagId]);
       }
-      this.selectedTags.set([...current, tag]);
     } else {
-      this.selectedTags.set(current.filter(t => t !== tag));
+      this.selectedTags.set(current.filter(t => t !== tagId));
     }
   }
 
   onFileSelected(event: Event): void {
     const files = (event.target as HTMLInputElement).files;
-    if (files) {
-      this.processFiles(files);
-    }
+    if (files) this.processFiles(files);
   }
 
   onDragOver(event: DragEvent): void {
@@ -5516,63 +4473,190 @@ export class TicketsTabComponent implements OnInit {
     event.preventDefault();
     this.isDragOver.set(false);
     const files = event.dataTransfer?.files;
-    if (files) {
-      this.processFiles(files);
-    }
-  }
-
-  private processFiles(files: FileList): void {
-    const names: string[] = [];
-    for (let i = 0; i < files.length; i++) {
-      names.push(files[i].name);
-    }
-    this.attachments.set([...this.attachments(), ...names]);
-  }
-
-  private resetForm(): void {
-    this.ticketForm.reset();
-    this.institutionQuery.set('');
+    if (files) this.processFiles(files);
   }
 
   onCancel(): void {
-    this.resetForm();
-    this.selectedTags.set([]);
-    this.attachments.set([]);
-    this.selectedPriority.set('Media');
+    this.resetCreateForm();
     this.setViewMode('list');
   }
 
   onSubmit(event: Event): void {
     event.preventDefault();
-    if (this.ticketForm.invalid) return;
-    if (this.selectedTags().length < 1 || this.selectedTags().length > 5) return;
+    if (this.ticketForm.invalid || this.selectedTags().length < 1 || this.selectedTags().length > 5) {
+      return;
+    }
 
     this.isSubmitting.set(true);
-    const formVals = this.ticketForm.value;
+    const { email, institution, title, description } = this.ticketForm.value;
 
-    this.ticketService.createTicket(
-      formVals.email,
-      formVals.institution,
-      this.selectedPriority(),
-      formVals.title,
-      formVals.description,
-      this.selectedTags(),
-      this.attachments()
-    ).subscribe({
-      next: (res) => {
-        this.isSubmitting.set(false);
-        this.resetForm();
-        this.selectedTags.set([]);
-        this.attachments.set([]);
-        this.selectedPriority.set('Media');
-        this.setViewMode('list');
-        this.showCreateSuccess.set(true);
-      },
-      error: () => {
-        this.isSubmitting.set(false);
-        this.setViewMode('list');
-      }
-    });
+    this.ticketService
+      .createTicket(email, institution, this.selectedPriority(), title, description, this.selectedTags(), this.attachments())
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: () => {
+          this.isSubmitting.set(false);
+          this.resetCreateForm();
+          this.setViewMode('list');
+          this.showCreateSuccess.set(true);
+        },
+        error: () => {
+          this.isSubmitting.set(false);
+          this.setViewMode('list');
+        }
+      });
+  }
+
+  // --- Ticket Detail, Edit & Comments ---
+
+  onSelectTicket(ticket: Ticket): void {
+    if (!this.isUserRole()) {
+      this.markTicketAsRead(ticket.id);
+    }
+
+    this.ticketService
+      .getTicketDetails(ticket.id)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: fullTicket => {
+          this.selectedTicket.set(fullTicket);
+          this.setViewMode('detail');
+          this.ticketSelected.emit(fullTicket);
+
+          const lastMsgTime =
+            fullTicket.messages && fullTicket.messages.length > 0
+              ? fullTicket.messages[fullTicket.messages.length - 1].created_at
+              : new Date();
+          this.markTicketMessagesAsSeen(fullTicket.id, lastMsgTime);
+
+          if (this.isUserRole() && fullTicket.status === 'resuelto') {
+            this.showReopenInfo.set(true);
+          }
+        },
+        error: err => {
+          console.error('Error fetching ticket details:', err);
+          this.selectedTicket.set(ticket);
+          this.setViewMode('detail');
+          this.ticketSelected.emit(ticket);
+        }
+      });
+  }
+
+  canEditTicket(ticket: Ticket): boolean {
+    return (
+      this.isUserRole() &&
+      ticket.status === 'abierto' &&
+      (!ticket.editCount || ticket.editCount < 1) &&
+      !this.hasAgentResponse(ticket)
+    );
+  }
+
+  hasAgentResponse(ticket: Ticket): boolean {
+    return (ticket.messages || []).some(
+      m => m.role === 'agent' || m.role === 'admin' || m.role === 'owner'
+    );
+  }
+
+  onEditStart(): void {
+    const t = this.selectedTicket();
+    if (!t) return;
+    this.editDescription = t.description;
+    this.editPriority = t.priority;
+    this.isEditing.set(true);
+  }
+
+  onEditCancel(): void {
+    this.isEditing.set(false);
+  }
+
+  onEditSave(): void {
+    const t = this.selectedTicket();
+    if (!t) return;
+
+    this.ticketService
+      .updateTicket(t.id, this.editDescription, this.editPriority, true)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: updated => {
+          this.selectedTicket.set(updated);
+          this.isEditing.set(false);
+        },
+        error: err => console.error('Error updating ticket:', err)
+      });
+  }
+
+  onSubmitComment(event: Event): void {
+    event.preventDefault();
+    if (this.isSendingComment()) return;
+
+    const ticket = this.selectedTicket();
+    const txt = this.newCommentText.trim();
+    if (!ticket || !txt) return;
+
+    this.isSendingComment.set(true);
+    this.ticketService
+      .addComment(ticket.id, txt)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: () => {
+          this.newCommentText = '';
+          this.ticketService
+            .getTicketDetails(ticket.id)
+            .pipe(takeUntilDestroyed(this.destroyRef))
+            .subscribe({
+              next: updated => {
+                this.selectedTicket.set(updated);
+                this.isSendingComment.set(false);
+              },
+              error: () => this.isSendingComment.set(false)
+            });
+        },
+        error: err => {
+          console.error('Error adding comment:', err);
+          this.isSendingComment.set(false);
+        }
+      });
+  }
+
+  insertKbAnswer(textToInsert: string): void {
+    this.newCommentText = this.newCommentText.trim()
+      ? `${this.newCommentText}\n\n${textToInsert}`
+      : textToInsert;
+    this.showKbPopup.set(false);
+  }
+
+  // --- Support Actions (Transfer, Resolve, Priority, Close) ---
+
+  openTransferModal(ticket: Ticket): void {
+    this.ticketToTransfer.set(ticket);
+    this.showTransferModal.set(true);
+  }
+
+  closeTransferModal(): void {
+    this.showTransferModal.set(false);
+    this.ticketToTransfer.set(null);
+  }
+
+  onConfirmTransfer(payload: { agentId: string; reason: string }): void {
+    const ticketId = this.ticketToTransfer()?.id;
+    if (!ticketId) return;
+
+    this.ticketService
+      .assignTicket(ticketId, payload.agentId, payload.reason)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: updated => {
+          this.selectedTicket.set(updated);
+          this.closeTransferModal();
+          this.showTransferSuccess.set(true);
+        },
+        error: err => console.error('Error transferring ticket:', err)
+      });
+  }
+
+  openResolveConfirmation(ticketId: string): void {
+    this.ticketToResolveId.set(ticketId);
+    this.showResolveConfirmModal.set(true);
   }
 
   // Ticket Operations logic
@@ -5596,78 +4680,104 @@ export class TicketsTabComponent implements OnInit {
         if (this.currentUserRole() === 'user' && parsed.status === 'resuelto') {
           this.showReopenInfo.set(true);
         }
-      },
-      error: (err) => {
-        console.error('Error fetching ticket details:', err);
-        this.selectedTicket.set(t);
-        this.setViewMode('detail');
-        this.ticketSelected.emit(t);
-      }
-    });
-  }
-
-  onDeleteTicket(id: string): void {
-    if (confirm('¿Estás seguro de que deseas eliminar este ticket de forma permanente?')) {
-      this.ticketService.deleteTicket(id).subscribe(() => {
-        this.selectedTicket.set(null);
-        this.setViewMode('list');
       });
+  }
+
+  // --- Archiving, Read Status & Toasts ---
+
+  archiveTicket(ticketId: string): void {
+    const ticket = this.ticketService.tickets().find(x => x.id === ticketId);
+    const username = this.authService.currentUser()?.username;
+    if (!ticket || !username) return;
+
+    const archiveKey = this.getTicketArchiveKey(ticket);
+    const current = this.archivedTicketIds();
+    if (!current.includes(archiveKey)) {
+      const updated = [...current, archiveKey];
+      this.archivedTicketIds.set(updated);
+      this.safeSetStorage(`hsi_archived_tickets_${username}`, updated);
     }
   }
 
-  canEditTicket(ticket: Ticket): boolean {
-    const user = this.authService.currentUser();
-    if (!user || user.role !== 'user') return false;
-    if (ticket.status !== 'abierto') return false;
-    if (ticket.editCount && ticket.editCount >= 1) return false;
-    return !this.hasAgentResponse(ticket);
+  unarchiveTicket(ticketId: string): void {
+    const ticket = this.ticketService.tickets().find(x => x.id === ticketId);
+    const username = this.authService.currentUser()?.username;
+    if (!ticket || !username) return;
+
+    const archiveKey = this.getTicketArchiveKey(ticket);
+    const updated = this.archivedTicketIds().filter(key => key !== archiveKey && key !== ticketId);
+    this.archivedTicketIds.set(updated);
+    this.safeSetStorage(`hsi_archived_tickets_${username}`, updated);
   }
 
-  hasAgentResponse(ticket: Ticket): boolean {
-    const messages = ticket.messages || [];
-    return messages.some(m => m.role === 'agent' || m.role === 'admin' || m.role === 'owner');
-  }
-
-  onEditStart(): void {
-    const t = this.selectedTicket();
-    if (t) {
-      this.editDescription = t.description;
-      this.editPriority = t.priority;
-      this.isEditing.set(true);
+  isTicketArchived(ticketOrId: Ticket | string): boolean {
+    const archived = this.archivedTicketIds();
+    if (typeof ticketOrId === 'string') {
+      const ticket = this.ticketService.tickets().find(x => x.id === ticketOrId);
+      if (!ticket) return archived.includes(ticketOrId);
+      ticketOrId = ticket;
     }
+    return archived.includes(this.getTicketArchiveKey(ticketOrId)) || archived.includes(ticketOrId.id);
   }
 
-  onEditCancel(): void {
-    this.isEditing.set(false);
-  }
-
-  onEditSave(): void {
-    const t = this.selectedTicket();
-    if (t) {
-      this.ticketService.updateTicket(t.id, this.editDescription, this.editPriority, true).subscribe(() => {
-        const updatedTicket = this.ticketsList().find(x => x.id === t.id);
-        if (updatedTicket) {
-          this.selectedTicket.set(updatedTicket);
-        } else {
-          t.description = this.editDescription;
-          t.priority = this.editPriority;
-          t.editCount = (t.editCount || 0) + 1;
-          t.updated_at = new Date();
-        }
-        this.isEditing.set(false);
-      });
+  hasUnreadResponse(ticket: Ticket): boolean {
+    if (ticket.status === 'resuelto' || !ticket.messages || ticket.messages.length === 0) {
+      return false;
     }
+
+    const lastMsg = ticket.messages[ticket.messages.length - 1];
+    if (this.isUserRole()) {
+      if (lastMsg.role === 'user' || lastMsg.role === 'system') return false;
+    } else {
+      if (ticket.status === 'abierto') return false;
+      if (!ticket.assigned_to || ticket.assigned_to !== this.currentUserId()) return false;
+      if (lastMsg.role !== 'user') return false;
+    }
+
+    const lastSeen = this.lastSeenMessageTimes()[ticket.id];
+    return !lastSeen || new Date(lastMsg.created_at).getTime() > new Date(lastSeen).getTime();
   }
 
-  onSubmitComment(event: Event): void {
-    event.preventDefault();
-    if (this.isSendingComment()) return;
+  isTicketNew(ticket: Ticket): boolean {
+    if (ticket.status !== 'abierto' || ticket.assigned_to || this.readTicketIds().includes(ticket.id)) {
+      return false;
+    }
+    return !ticket.messages?.some(m => m.role === 'agent');
+  }
 
-    const t = this.selectedTicket();
-    const txt = this.newCommentText.trim();
-    if (!t || !txt) return;
+  goToTicketFromToast(): void {
+    const ticketId = this.toastTicketId();
+    if (ticketId) {
+      const ticket = this.ticketService.tickets().find(x => x.id === ticketId);
+      if (ticket) this.onSelectTicket(ticket);
+    }
+    this.toastMessage.set(null);
+    this.toastTicketId.set(null);
+  }
 
-    this.isSendingComment.set(true);
+  closeToast(event: Event): void {
+    event.stopPropagation();
+    this.toastMessage.set(null);
+    this.toastTicketId.set(null);
+  }
+
+  // --- Display Formatting Helpers ---
+
+  getPriorityClass(name: string): string {
+    const n = (name || '').toLowerCase();
+    if (n.includes('urgente') || n.includes('crit') || n.includes('crít')) return 'critica';
+    if (n.includes('alta')) return 'alta';
+    if (n.includes('media')) return 'media';
+    return 'baja';
+  }
+
+  getPriorityChipClass(name: string): string {
+    const n = (name || '').toLowerCase();
+    if (n.includes('crit') || n.includes('crít')) return 'critica';
+    if (n.includes('alta')) return 'high';
+    if (n.includes('media')) return 'medium';
+    return 'low';
+  }
 
     this.ticketService.addComment(t.id, txt).subscribe({
       next: () => {
@@ -5693,94 +4803,60 @@ export class TicketsTabComponent implements OnInit {
 
   getTicketUserInitials(userId: string): string {
     if (!userId) return 'U';
-    const name = userId.split('@')[0];
-    return name.substring(0, 1).toUpperCase();
+    return userId.split('@')[0].substring(0, 1).toUpperCase();
   }
 
   formatDisplayName(name: string): string {
     if (!name) return '';
-    const raw = name.split('@')[0];
-    const words = raw.replace(/[._-]/g, ' ').split(/\s+/);
-    return words
+    return name
+      .split('@')[0]
+      .replace(/[._-]/g, ' ')
+      .split(/\s+/)
+      .filter(Boolean)
       .map(w => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())
       .join(' ');
   }
 
   getTicketUserFirstName(userId: string): string {
-    if (!userId) return 'Usuario';
-    return this.formatDisplayName(userId);
+    return userId ? this.formatDisplayName(userId) : 'Usuario';
   }
 
   getCommentSender(comment: TicketMessage): string {
-    if (comment.role === 'bot') {
-      return 'Asistente Virtual';
-    }
-    if (comment.role === 'system') {
-      return 'Sistema';
-    }
+    if (comment.role === 'bot') return 'Asistente Virtual';
+    if (comment.role === 'system') return 'Sistema';
     return this.formatDisplayName(comment.sender_id);
   }
 
-  getUserInitials(): string {
-    const user = this.authService.currentUser();
-    if (!user) return 'U';
-    const name = user.username.split('@')[0];
-    return name.substring(0, 2).toUpperCase();
-  }
-
-  getFirstName(): string {
-    const user = this.authService.currentUser();
-    if (!user) return 'Usuario';
-    return user.username.split('@')[0];
+  getAgentName(agentId: string): string {
+    const agent = this.agentsList().find(a => a.id === agentId);
+    if (agent) {
+      return this.formatDisplayName(`${agent.first_name} ${agent.last_name}`);
+    }
+    return this.formatDisplayName(agentId);
   }
 
   getStatusLabel(status: string): string {
-    if (status === 'en_progreso') return 'En progreso';
-    return status;
+    return status === 'en_progreso' ? 'En progreso' : status;
   }
 
   getElapsedText(date: Date): string {
     const seconds = Math.floor((Date.now() - date.getTime()) / 1000);
-
-    let interval = seconds / 31536000;
-    if (interval > 1) return Math.floor(interval) + 'a';
-
-    interval = seconds / 2592000;
-    if (interval > 1) return Math.floor(interval) + 'm';
-
-    interval = seconds / 86400;
-    if (interval > 1) return Math.floor(interval) + 'd';
-
-    interval = seconds / 3600;
-    if (interval > 1) return Math.floor(interval) + 'h';
-
-    interval = seconds / 60;
-    if (interval > 1) return Math.floor(interval) + 'min';
-
+    if (seconds >= 31536000) return `${Math.floor(seconds / 31536000)}a`;
+    if (seconds >= 2592000) return `${Math.floor(seconds / 2592000)}m`;
+    if (seconds >= 86400) return `${Math.floor(seconds / 86400)}d`;
+    if (seconds >= 3600) return `${Math.floor(seconds / 3600)}h`;
+    if (seconds >= 60) return `${Math.floor(seconds / 60)}min`;
     return '1m';
   }
 
-  onStatusChange(ticketId: string, event: Event): void {
-    const select = event.target as HTMLSelectElement;
-    const newStatus = select.value;
-    if (!newStatus) return;
+  // --- Internal Helpers ---
 
-    this.ticketService.updateTicketStatus(ticketId, newStatus).subscribe({
-      next: (updatedTicket) => {
-        const parsed = {
-          ...updatedTicket,
-          created_at: new Date(updatedTicket.created_at),
-          updated_at: new Date(updatedTicket.updated_at),
-          messages: updatedTicket.messages ? updatedTicket.messages.map((m: any) => ({
-            ...m,
-            created_at: new Date(m.created_at)
-          })) : []
-        };
-        this.selectedTicket.set(parsed);
-      },
-      error: (err) => {
-        console.error('Error changing ticket status:', err);
-      }
+  private initForm(): void {
+    this.ticketForm = this.fb.group({
+      title: ['', [Validators.required, Validators.maxLength(100)]],
+      email: ['', [Validators.required, Validators.email]],
+      institution: ['', Validators.required],
+      description: ['', Validators.required]
     });
   }
 
@@ -5821,67 +4897,80 @@ export class TicketsTabComponent implements OnInit {
     });
   }
 
-  getAgentName(agentId: string): string {
-    const agent = this.agentsList().find(a => a.id === agentId);
-    if (agent) {
-      return this.formatDisplayName(`${agent.first_name} ${agent.last_name}`);
-    }
-    return this.formatDisplayName(agentId);
-  }
-
-  setStatusFilter(filter: 'todos' | 'abierto' | 'en_progreso' | 'reabierto' | 'transferido' | 'resuelto'): void {
-    this.selectedStatusFilter.set(filter);
-  }
-
-  onSearchInput(event: Event): void {
-    const val = (event.target as HTMLInputElement).value;
-    this.searchQuery.set(val);
-  }
-
-  loadTags() {
-    this.ticketService.getTags().subscribe({
-      next: (tags) => {
-        if (tags && tags.length > 0) {
-          // De-duplicate tags by name (case-insensitive and removing accents)
-          const seen = new Set<string>();
-          const uniqueTags: any[] = [];
-
-          for (const tag of tags) {
-            const cleaned = this.cleanTagName(tag.name);
-            if (!seen.has(cleaned)) {
-              seen.add(cleaned);
-              uniqueTags.push(tag);
-            } else {
-              // If we already saw the clean name, let's prefer the accented/correct version if current has it
-              const index = uniqueTags.findIndex(t => this.cleanTagName(t.name) === cleaned);
-              if (index !== -1 && tag.name.includes('ó') && !uniqueTags[index].name.includes('ó')) {
-                uniqueTags[index] = tag;
-              }
-            }
-          }
-          this.systemTags.set(uniqueTags);
-        } else {
-          this.setMockSystemTags();
-        }
-      },
-      error: (err) => {
-        console.error('Error loading tags from backend:', err);
-        this.setMockSystemTags();
+  private scrollToBottom(): void {
+    setTimeout(() => {
+      const element = this.commentsList?.nativeElement;
+      if (element) {
+        element.scrollTop = element.scrollHeight;
       }
+    }, 100);
+  }
+
+  private cleanTagName(str: string): string {
+    return (str || '')
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .trim();
+  }
+
+  private getTicketArchiveKey(ticket: Ticket): string {
+    const userPart = ticket.creator_email || ticket.user_id || '';
+    return `key_${userPart}_${ticket.title || ''}_${ticket.institution || ''}`.replace(/\s+/g, '_');
+  }
+
+  private filterAndSortUserTickets(list: Ticket[], query: string, applyStatusFilter: boolean): Ticket[] {
+    let filtered = list;
+
+    if (query) {
+      filtered = filtered.filter(
+        t => t.title.toLowerCase().includes(query) || t.description.toLowerCase().includes(query)
+      );
+    }
+
+    if (applyStatusFilter) {
+      const statusFilter = this.userStatusFilter();
+      if (statusFilter === 'open') {
+        filtered = filtered.filter(t => t.status === 'abierto');
+      } else if (statusFilter === 'in_progress') {
+        filtered = filtered.filter(
+          t => t.status === 'en_progreso' || t.status === 'transferido' || t.status === 'reabierto'
+        );
+      } else if (statusFilter === 'resolved') {
+        filtered = filtered.filter(t => t.status === 'resuelto');
+      }
+    }
+
+    const tagFilter = this.userTagFilter();
+    if (tagFilter !== 'all') {
+      const cleanFilter = this.cleanTagName(tagFilter);
+      filtered = filtered.filter(t => t.tags.some(tag => this.cleanTagName(tag) === cleanFilter));
+    }
+
+    const sortVal = this.userSort();
+    return [...filtered].sort((a, b) => {
+      if (sortVal === 'oldest') {
+        return a.created_at.getTime() - b.created_at.getTime();
+      }
+      if (sortVal === 'priority') {
+        const diff = (PRIORITY_WEIGHTS[b.priority] || 0) - (PRIORITY_WEIGHTS[a.priority] || 0);
+        if (diff !== 0) return diff;
+      }
+      return b.created_at.getTime() - a.created_at.getTime();
     });
   }
 
-  setMockSystemTags() {
-    this.systemTags.set([
-      { id: '6a4bb000a9ad10c7c59df8a3', name: 'Acceso' },
-      { id: '6a4bb000a9ad10c7c59df8a4', name: 'Autenticación' },
-      { id: '6a4bb000a9ad10c7c59df8a5', name: 'Historia clínica' },
-      { id: '6a4bb000a9ad10c7c59df8a6', name: 'Odontología' },
-      { id: '6a4bb000a9ad10c7c59df8a7', name: 'Snomed CT' },
-      { id: '6a4bb000a9ad10c7c59df8a8', name: 'Administración' },
-      { id: '6a4cfe0a923044c942ffc27b', name: 'Facturación' },
-      { id: '6a4bb000a9ad10c7c59df8aa', name: 'Turnos' }
-    ]);
+  private getAgentTicketSortScore(ticket: Ticket): number {
+    if (this.isTicketNew(ticket)) return 1;
+    if (this.hasUnreadResponse(ticket)) return 2;
+    switch (ticket.status) {
+      case 'abierto': return 3;
+      case 'reabierto': return 4;
+      case 'en_progreso':
+      case 'transferido': return 5;
+      case 'resuelto': return 6;
+      default: return 7;
+    }
   }
 
   openTransferModal(ticket: Ticket): void {
@@ -5895,9 +4984,10 @@ export class TicketsTabComponent implements OnInit {
     this.showTransferModal.set(true);
   }
 
-  closeTransferModal(): void {
-    this.showTransferModal.set(false);
-    this.ticketToTransfer.set(null);
+  private initLastSeenTimes(userId: string): void {
+    this.lastSeenMessageTimes.set(
+      this.safeGetStorage<Record<string, string>>(`last_seen_message_times_${userId}`) || {}
+    );
   }
 
   selectAgentForTransfer(agent: any): void {
@@ -5905,15 +4995,13 @@ export class TicketsTabComponent implements OnInit {
     this.selectedTransferAgentId.set(agent.id);
   }
 
-  getSelectedAgentName(): string {
-    const agent = this.agentsList().find(a => a.id === this.selectedTransferAgentId());
-    return agent ? `${agent.first_name} ${agent.last_name}` : '';
-  }
+  private markTicketAsRead(ticketId: string): void {
+    const userId = this.currentUserId();
+    if (!userId || this.readTicketIds().includes(ticketId)) return;
 
-  getAgentInitials(agent: any): string {
-    const fn = agent.first_name || '';
-    const ln = agent.last_name || '';
-    return (fn.charAt(0) + ln.charAt(0)).toUpperCase() || agent.username.charAt(0).toUpperCase();
+    const updated = [...this.readTicketIds(), ticketId];
+    this.readTicketIds.set(updated);
+    this.safeSetStorage(`read_ticket_ids_${userId}`, updated);
   }
 
   confirmTransfer(): void {
@@ -5956,17 +5044,14 @@ export class TicketsTabComponent implements OnInit {
     this.showResolveConfirmModal.set(true);
   }
 
-  closeResolveConfirmation(): void {
-    this.showResolveConfirmModal.set(false);
-    this.ticketToResolveId.set('');
-  }
+    const times = { ...this.lastSeenMessageTimes(), [ticketId]: lastMsgTime.toISOString() };
+    this.lastSeenMessageTimes.set(times);
+    this.safeSetStorage(`last_seen_message_times_${user.id}`, times);
 
-  confirmResolve(): void {
-    const id = this.ticketToResolveId();
-    if (id) {
-      this.changeStatusQuick(id, 'resuelto');
+    if (this.toastTicketId() === ticketId) {
+      this.toastMessage.set(null);
+      this.toastTicketId.set(null);
     }
-    this.closeResolveConfirmation();
   }
 
   hasAgentCommented(ticket: Ticket): boolean {
@@ -6033,8 +5118,72 @@ export class TicketsTabComponent implements OnInit {
       error: (err) => {
         console.error('Error confirming ticket resolution:', err);
       }
-    });
-  }
+      this.isFirstLoad = false;
+      return;
+    }
+
+    const isUser = this.isUserRole();
+    let hasNewNotification = false;
+    let toastMsg = '';
+    let toastId = '';
+    let toastType: 'mensaje' | 'prioridad' | 'agente' | 'estado' = 'mensaje';
+
+    for (const t of tickets) {
+      const prev = this.previousTicketsMap.get(t.id);
+      let changed = false;
+
+      if (prev) {
+        if (isUser) {
+          if (prev.priority !== t.priority) {
+            toastMsg = `La prioridad del ticket "${t.title}" cambió de "${prev.priority}" a "${t.priority}".`;
+            toastId = t.id;
+            toastType = 'prioridad';
+            hasNewNotification = true;
+            changed = true;
+          } else if (prev.assigned_to !== t.assigned_to) {
+            const oldAgent = prev.assigned_to ? this.getAgentName(prev.assigned_to) : 'Ninguno';
+            const newAgent = t.assigned_to ? (t.agent_name || this.getAgentName(t.assigned_to)) : 'Ninguno';
+            toastMsg = `El ticket "${t.title}" fue asignado a "${newAgent}" (antes: "${oldAgent}").`;
+            toastId = t.id;
+            toastType = 'agente';
+            hasNewNotification = true;
+            changed = true;
+          } else if ((prev.status !== t.status || prev.close_requested !== t.close_requested) && t.status !== 'abierto') {
+            const statusLabels: Record<string, string> = {
+              en_progreso: 'En progreso',
+              resuelto: 'Resuelto',
+              transferido: 'Transferido',
+              reabierto: 'Reabierto'
+            };
+            if (t.status === 'resuelto' && prev.status !== 'resuelto') {
+              toastMsg = `El ticket "${t.title}" ha sido resuelto.`;
+            } else if (t.close_requested && !prev.close_requested) {
+              toastMsg = `Solicitud de ticket resuelto: El agente propuso resolver el ticket "${t.title}".`;
+            } else if (!t.close_requested && prev.close_requested && t.status !== 'resuelto') {
+              toastMsg = `La propuesta de resolución para el ticket "${t.title}" fue rechazada.`;
+            } else {
+              toastMsg = `El estado del ticket "${t.title}" cambió a "${statusLabels[t.status] || t.status}".`;
+            }
+            toastId = t.id;
+            toastType = 'estado';
+            hasNewNotification = true;
+            changed = true;
+          }
+        } else {
+          if (prev.status !== 'resuelto' && t.status === 'resuelto') {
+            toastMsg = `El usuario aprobó el cierre del ticket "${t.title}".`;
+            toastId = t.id;
+            toastType = 'estado';
+            hasNewNotification = true;
+            changed = true;
+          } else if (prev.close_requested && !t.close_requested && t.status !== 'resuelto') {
+            toastMsg = `El usuario rechazó la propuesta de resolución del ticket "${t.title}".`;
+            toastId = t.id;
+            toastType = 'estado';
+            hasNewNotification = true;
+            changed = true;
+          }
+        }
 
   onRejectClose(ticketId: string): void {
     this.ticketService.rejectClose(ticketId).subscribe({
@@ -6052,16 +5201,31 @@ export class TicketsTabComponent implements OnInit {
       error: (err) => {
         console.error('Error rejecting ticket resolution:', err);
       }
-    });
-  }
 
-  onAgentChangePriority(ticketId: string, event: Event): void {
-    const selectEl = event.target as HTMLSelectElement;
-    if (!selectEl) return;
-    const newPriority = selectEl.value;
+      this.previousTicketsMap.set(t.id, {
+        priority: t.priority,
+        status: t.status,
+        assigned_to: t.assigned_to,
+        close_requested: t.close_requested
+      });
 
-    const currentTicket = this.selectedTicket();
-    const oldPriority = currentTicket?.priority || 'Media';
+      if (!changed && this.hasUnreadResponse(t) && t.messages?.length) {
+        const lastMsg = t.messages[t.messages.length - 1];
+        const isViewing = this.selectedTicket()?.id === t.id && this.innerViewMode() === 'detail';
+
+        if (isViewing) {
+          this.markTicketMessagesAsSeen(t.id, new Date(lastMsg.created_at));
+        } else if (!this.notifiedMessageIds.has(lastMsg.id)) {
+          if (isUser || lastMsg.role === 'user') {
+            this.notifiedMessageIds.add(lastMsg.id);
+            toastMsg = lastMsg.role === 'system' ? lastMsg.content : `El ticket "${t.title}" tiene un nuevo mensaje.`;
+            toastId = t.id;
+            toastType = 'mensaje';
+            hasNewNotification = true;
+          }
+        }
+      }
+    }
 
     if (currentTicket?.status === 'resuelto') {
       selectEl.value = oldPriority;
@@ -6070,18 +5234,26 @@ export class TicketsTabComponent implements OnInit {
 
     if (newPriority === oldPriority) return;
 
-    this.pendingPriorityChange.set({ ticketId, newPriority, selectEl });
-    this.showPriorityConfirmModal.set(true);
+  private setMockSystemTags(): void {
+    this.systemTags.set([
+      { id: '6a4bb000a9ad10c7c59df8a3', name: 'Acceso' },
+      { id: '6a4bb000a9ad10c7c59df8a4', name: 'Autenticación' },
+      { id: '6a4bb000a9ad10c7c59df8a5', name: 'Historia clínica' },
+      { id: '6a4bb000a9ad10c7c59df8a6', name: 'Odontología' },
+      { id: '6a4bb000a9ad10c7c59df8a7', name: 'Snomed CT' },
+      { id: '6a4bb000a9ad10c7c59df8a8', name: 'Administración' },
+      { id: '6a4cfe0a923044c942ffc27b', name: 'Facturación' },
+      { id: '6a4bb000a9ad10c7c59df8aa', name: 'Turnos' }
+    ]);
   }
 
-  closePriorityConfirmModal(): void {
-    const pending = this.pendingPriorityChange();
-    if (pending && pending.selectEl) {
-      const currentTicket = this.selectedTicket();
-      pending.selectEl.value = currentTicket?.priority || 'Media';
+  private safeGetStorage<T>(key: string): T | null {
+    try {
+      const raw = localStorage.getItem(key);
+      return raw ? (JSON.parse(raw) as T) : null;
+    } catch {
+      return null;
     }
-    this.showPriorityConfirmModal.set(false);
-    this.pendingPriorityChange.set(null);
   }
 
   confirmPriorityChange(): void {
@@ -6118,5 +5290,3 @@ export class TicketsTabComponent implements OnInit {
     });
   }
 }
-
-

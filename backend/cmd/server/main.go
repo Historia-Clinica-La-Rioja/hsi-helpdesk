@@ -1,11 +1,17 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
+	"path/filepath"
 	"strings"
+	"syscall"
+	"time"
 
 	"github.com/Historia-Clinica-La-Rioja/hsi-helpdesk/config"
 	"github.com/Historia-Clinica-La-Rioja/hsi-helpdesk/internal/handlers"
@@ -15,129 +21,159 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+const (
+	publicDir       = "./public"
+	shutdownTimeout = 10 * time.Second
+)
+
+type appHandlers struct {
+	ticket      *handlers.TicketHandler
+	auth        *handlers.AuthHandler
+	institution *handlers.InstitutionHandler
+	priority    *handlers.PriorityHandler
+	faq         *handlers.FaqHandler
+	chatbot     *handlers.ChatbotHandler
+}
+
 func main() {
 	cfg := config.LoadConfig()
 
 	client := config.ConnectDB(cfg)
 	db := client.Database(cfg.MongoDB)
 
-	// Inicialización de Tickets
 	ticketRepo := repositories.NewTicketRepository(db)
-	ticketService := services.NewTicketService(ticketRepo)
-	ticketHandler := handlers.NewTicketHandler(ticketService)
-
-	// Inicialización de Usuarios/Auth
 	userRepo := repositories.NewUserRepository(db)
-	authService := services.NewAuthService(userRepo, cfg.HsiApiUrl)
-	authHandler := handlers.NewAuthHandler(authService)
-
-	// Inicialización de Instituciones
 	institutionRepo := repositories.NewInstitutionRepository(db)
-	institutionHandler := handlers.NewInstitutionHandler(institutionRepo)
-
-	// Inicialización de Prioridades
 	priorityRepo := repositories.NewPriorityRepository(db)
-	priorityHandler := handlers.NewPriorityHandler(priorityRepo)
-	
-	// Inicialización de FAQs
 	faqRepo := repositories.NewFaqRepository(db)
-	faqHandler := handlers.NewFaqHandler(faqRepo)
 
-	chatbotHandler := handlers.NewChatbotHandler(faqRepo)
+	h := appHandlers{
+		ticket:      handlers.NewTicketHandler(services.NewTicketService(ticketRepo)),
+		auth:        handlers.NewAuthHandler(services.NewAuthService(userRepo, cfg.HsiApiUrl)),
+		institution: handlers.NewInstitutionHandler(institutionRepo),
+		priority:    handlers.NewPriorityHandler(priorityRepo),
+		faq:         handlers.NewFaqHandler(faqRepo),
+		chatbot:     handlers.NewChatbotHandler(faqRepo),
+	}
 
+	router := setupRouter(h)
+
+	srv := &http.Server{
+		Addr:              fmt.Sprintf(":%s", cfg.ServerPort),
+		Handler:           router,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	go func() {
+		log.Printf("Servidor iniciado en el puerto %s", cfg.ServerPort)
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Fatalf("Error al iniciar el servidor: %v", err)
+		}
+	}()
+
+	<-ctx.Done()
+	log.Println("Apagando servidor...")
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	defer cancel()
+
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		log.Printf("Error durante el cierre del servidor HTTP: %v", err)
+	}
+	if err := client.Disconnect(shutdownCtx); err != nil {
+		log.Printf("Error al cerrar conexión con MongoDB: %v", err)
+	}
+}
+
+func setupRouter(h appHandlers) *gin.Engine {
 	router := gin.Default()
-
-	// Register CORS middleware
 	router.Use(middleware.CORS())
 
-	// Ruta de prueba (Totalmente pública)
-	router.GET("/api/ping", func(c *gin.Context) {
-		c.JSON(http.StatusOK, gin.H{
-			"status":  "success",
-			"message": "HSI Support API is running",
-		})
-	})
+	supportOnly := middleware.RequireRoles("agent", "owner", "admin")
 
 	api := router.Group("/api")
 	{
+		api.GET("/ping", func(c *gin.Context) {
+			c.JSON(http.StatusOK, gin.H{
+				"status":  "success",
+				"message": "HSI Support API is running",
+			})
+		})
 
 		auth := api.Group("/auth")
 		{
-			auth.POST("/login/hsi", authHandler.LoginHSI)
-			auth.POST("/login/agent", authHandler.LoginAgent)
-			auth.POST("/login/sso", authHandler.LoginSSO)
-			auth.POST("/logout", authHandler.Logout)
+			auth.POST("/login/hsi", h.auth.LoginHSI)
+			auth.POST("/login/agent", h.auth.LoginAgent)
+			auth.POST("/login/sso", h.auth.LoginSSO)
+			auth.POST("/login/sso/complete", h.auth.CompleteSSORegistration)
+			auth.POST("/logout", h.auth.Logout)
 		}
 
-		// 👇 SEGURIDAD: Grupo de rutas protegidas
-		// Todo lo que esté adentro de este bloque requiere un token JWT válido
-		protected := api.Group("/")
+		protected := api.Group("")
 		protected.Use(middleware.AuthMiddleware())
 		{
-			// Protegemos estas rutas para evitar fuga de información (data scraping)
-			protected.GET("/institutions", institutionHandler.GetInstitutions)
-			
-			// Rutas de FAQs (Combinación de la rama main y tu rama)
-			protected.GET("/faqs", faqHandler.GetFaqs)
-			protected.POST("/faqs", faqHandler.CreateFaq)
-			protected.PUT("/faqs/:id", faqHandler.UpdateFaq)
-			
-			// Endpoint para hacer preguntas al Chatbot determinístico
-			protected.POST("/chatbot/ask", chatbotHandler.HandleAsk)
+			protected.GET("/institutions", h.institution.GetInstitutions)
+			protected.GET("/priorities", h.priority.GetPriorities)
+			protected.GET("/agents", h.ticket.GetAgents)
+			protected.GET("/tags", h.ticket.GetTags)
+
+			protected.GET("/faqs", h.faq.GetFaqs)
+			protected.POST("/faqs", supportOnly, h.faq.CreateFaq)
+			protected.PUT("/faqs/:id", supportOnly, h.faq.UpdateFaq)
+
+			protected.POST("/chatbot/ask", h.chatbot.HandleAsk)
 
 			tickets := protected.Group("/tickets")
 			{
-				tickets.POST("", ticketHandler.CreateTicket)
-				tickets.GET("", ticketHandler.GetTickets)
-				tickets.GET("/:id", ticketHandler.GetTicket)
-				tickets.PUT("/:id", ticketHandler.UpdateTicket)
-				tickets.PUT("/:id/status", ticketHandler.UpdateTicketStatus)
-				tickets.PUT("/:id/assign", ticketHandler.AssignTicket)
-				tickets.PUT("/:id/priority", ticketHandler.ChangeTicketPriority)
-				tickets.POST("/:id/messages", ticketHandler.AddMessage)
-				tickets.POST("/:id/close/confirm", ticketHandler.ConfirmClose)
-				tickets.POST("/:id/close/reject", ticketHandler.RejectClose)
-			}
-
-			priorities := protected.Group("/priorities")
-			{
-				priorities.GET("", priorityHandler.GetPriorities)
-			}
-
-			agents := protected.Group("/agents")
-			{
-				agents.GET("", ticketHandler.GetAgents)
-			}
-
-			tags := protected.Group("/tags")
-			{
-				tags.GET("", ticketHandler.GetTags)
+				tickets.POST("", h.ticket.CreateTicket)
+				tickets.GET("", h.ticket.GetTickets)
+				tickets.GET("/:id", h.ticket.GetTicket)
+				tickets.PUT("/:id", h.ticket.UpdateTicket)
+				tickets.PUT("/:id/status", supportOnly, h.ticket.UpdateTicketStatus)
+				tickets.PUT("/:id/assign", supportOnly, h.ticket.AssignTicket)
+				tickets.PUT("/:id/priority", supportOnly, h.ticket.ChangeTicketPriority)
+				tickets.POST("/:id/messages", h.ticket.AddMessage)
+				tickets.POST("/:id/close/confirm", h.ticket.ConfirmClose)
+				tickets.POST("/:id/close/reject", h.ticket.RejectClose)
 			}
 		}
 	}
 
-	router.NoRoute(func(c *gin.Context) {
-		path := c.Request.URL.Path
+	router.NoRoute(serveSPA(publicDir))
+	return router
+}
 
-		// Si la ruta buscada empieza con /api, es un error del backend real (404)
-		if strings.HasPrefix(path, "/api") {
+func serveSPA(dir string) gin.HandlerFunc {
+	absPublicDir, err := filepath.Abs(dir)
+	if err != nil {
+		absPublicDir = filepath.Clean(dir)
+	}
+	indexFile := filepath.Join(absPublicDir, "index.html")
+
+	return func(c *gin.Context) {
+		reqPath := c.Request.URL.Path
+
+		if reqPath == "/api" || strings.HasPrefix(reqPath, "/api/") {
 			c.JSON(http.StatusNotFound, gin.H{"error": "Endpoint not found"})
 			return
 		}
 
-		if _, err := os.Stat("./public" + path); err == nil && path != "/" {
-			c.File("./public" + path)
-			return
+		cleanPath := filepath.Clean(strings.TrimPrefix(reqPath, "/"))
+		if cleanPath != "." && cleanPath != "" {
+			targetPath := filepath.Join(absPublicDir, cleanPath)
+			rel, relErr := filepath.Rel(absPublicDir, targetPath)
+			if relErr == nil && !strings.HasPrefix(rel, "..") {
+				if info, statErr := os.Stat(targetPath); statErr == nil && !info.IsDir() {
+					c.File(targetPath)
+					return
+				}
+			}
 		}
 
-		// SPA Fallback: Para cualquier otra ruta (ej: /login, /tickets) 
-		c.File("./public/index.html")
-	})
-
-	address := fmt.Sprintf(":%s", cfg.ServerPort)
-	log.Printf("Servidor iniciado en el puerto %s", cfg.ServerPort)
-
-	if err := router.Run(address); err != nil {
-		log.Fatal("Error al iniciar el servidor:", err)
+		c.File(indexFile)
 	}
 }

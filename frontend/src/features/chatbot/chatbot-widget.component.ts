@@ -1,10 +1,21 @@
-import { Component, Output, EventEmitter, signal, ElementRef, ViewChild, AfterViewChecked, OnInit, inject, effect, computed } from '@angular/core';
+import {
+  Component,
+  DestroyRef,
+  ElementRef,
+  ViewChild,
+  AfterViewChecked,
+  computed,
+  effect,
+  inject,
+  signal
+} from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
-import { HttpClient, HttpHeaders } from '@angular/common/http';
+import { HttpClient } from '@angular/common/http';
+import { Router } from '@angular/router';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { HsiRobotLogoComponent } from '../../shared/components/hsi-robot-logo/hsi-robot-logo.component';
 import { TicketService } from '../../core/services/ticket.service';
-import { Router } from '@angular/router';
 
 export interface Faq {
   id: string;
@@ -22,19 +33,33 @@ export interface ChatMessage {
   isCTA?: boolean;
   isEscalation?: boolean;
   isEscalationPrompt?: boolean;
-  options?: any[];
+  options?: Faq[];
 }
+
+interface ChatbotAskResponse {
+  answer: string;
+  isCTA: boolean;
+  options: Faq[];
+  failedAttempts: number;
+}
+
+const CHAT_MESSAGES_KEY = 'hsi_chat_messages';
+const CHAT_OPEN_KEY = 'hsi_chat_open';
 
 @Component({
   selector: 'app-chatbot-widget',
   standalone: true,
   imports: [CommonModule, FormsModule, HsiRobotLogoComponent],
   template: `
-    <div class="bot-fab-container" [class.hidden]="isOpen()" [style.bottom.px]="hasToastNotification() ? 120 : 32">
+    <div
+      class="bot-fab-container"
+      [class.hidden]="isOpen()"
+      [style.bottom.px]="hasToastNotification() ? 120 : 32"
+    >
       @if (hasUnreadMessages()) {
         <div class="fab-unread-badge" (click)="toggleChat()">Nuevos</div>
       }
-      <button class="bot-fab animate-pulse-slow" (click)="toggleChat()" style="overflow: visible; display: flex; align-items: center; justify-content: center;">
+      <button type="button" class="bot-fab animate-pulse-slow" (click)="toggleChat()">
         <hsi-robot-logo size="72px" [followMouse]="true"></hsi-robot-logo>
       </button>
     </div>
@@ -42,20 +67,21 @@ export interface ChatMessage {
     @if (isOpen()) {
       <div class="chat-overlay">
         <div class="chat-window" (click)="$event.stopPropagation()">
-
           @if (confirmAction()) {
             <div class="confirm-overlay">
               <div class="confirm-dialog">
                 <span class="material-icons warning-icon">warning</span>
                 <h4>¿Estás seguro?</h4>
                 <p>
-                  {{ confirmAction() === 'reset' 
-                    ? 'Se reiniciará la conversación y perderás el historial actual.' 
-                    : 'Se cerrará el chat y se borrará el progreso de tu consulta.' }}
+                  {{
+                    confirmAction() === 'reset'
+                      ? 'Se reiniciará la conversación y perderás el historial actual.'
+                      : 'Se cerrará el chat y se borrará el progreso de tu consulta.'
+                  }}
                 </p>
                 <div class="confirm-actions">
-                  <button class="cancel-btn" (click)="cancelConfirm()">Cancelar</button>
-                  <button class="accept-btn" (click)="executeConfirm()">Confirmar</button>
+                  <button type="button" class="cancel-btn" (click)="cancelConfirm()">Cancelar</button>
+                  <button type="button" class="accept-btn" (click)="executeConfirm()">Confirmar</button>
                 </div>
               </div>
             </div>
@@ -63,7 +89,7 @@ export interface ChatMessage {
 
           <div class="chat-header">
             <div class="header-left">
-              <div class="header-bot-icon" style="background: transparent; border: none; overflow: visible; display: flex; align-items: center; justify-content: center; width: 44px; height: 44px;">
+              <div class="header-bot-icon">
                 <hsi-robot-logo size="44px" [followMouse]="false"></hsi-robot-logo>
               </div>
               <div class="header-info">
@@ -74,20 +100,20 @@ export interface ChatMessage {
                 </div>
               </div>
             </div>
-            
+
             <div class="header-actions">
-              <button class="refresh-btn" (click)="promptAction('reset')" title="Reiniciar chat">
+              <button type="button" class="refresh-btn" (click)="promptAction('reset')" title="Reiniciar chat">
                 <span class="material-icons">refresh</span>
               </button>
-              <button class="minimize-btn" (click)="minimizeChat()" title="Minimizar chat">
+              <button type="button" class="minimize-btn" (click)="minimizeChat()" title="Minimizar chat">
                 <span class="material-icons">remove</span>
               </button>
-              <button class="close-btn" (click)="promptAction('close')" title="Cerrar y borrar chat">
+              <button type="button" class="close-btn" (click)="promptAction('close')" title="Cerrar y borrar chat">
                 <span class="material-icons">close</span>
               </button>
             </div>
-          </div> 
-          
+          </div>
+
           <div class="chat-history" #scrollContainer (scroll)="onChatScroll()">
             @if (showNewMessagesBanner()) {
               <button type="button" class="new-messages-banner" (click)="jumpToLatestMessage()">
@@ -98,9 +124,8 @@ export interface ChatMessage {
 
             @for (msg of messages(); track msg.id) {
               <div class="message-row" [ngClass]="msg.sender">
-                
                 @if (msg.sender === 'bot') {
-                  <div class="bot-avatar" style="background: transparent; border: none; overflow: visible; display: flex; align-items: center; justify-content: center; width: 34px; height: 34px;">
+                  <div class="bot-avatar robot-avatar">
                     <hsi-robot-logo size="34px" [followMouse]="false"></hsi-robot-logo>
                   </div>
                 } @else if (msg.sender === 'agent') {
@@ -109,8 +134,8 @@ export interface ChatMessage {
                   </div>
                 }
 
-                <div 
-                  class="message-bubble" 
+                <div
+                  class="message-bubble"
                   [ngClass]="{
                     'bot-bubble': msg.sender === 'bot',
                     'user-bubble': msg.sender === 'user',
@@ -118,38 +143,36 @@ export interface ChatMessage {
                     'escalation-bubble': msg.isEscalation
                   }"
                 >
-                  <p style="white-space: pre-wrap;">{{ msg.content }}</p>
-                  
+                  <p class="message-text">{{ msg.content }}</p>
+
                   @if (msg.isCTA) {
-                    <button class="cta-btn" (click)="triggerCTA()">
+                    <button type="button" class="cta-btn" (click)="triggerCTA()">
                       Ir a Tickets →
                     </button>
                   }
 
                   @if (msg.isEscalationPrompt) {
-                    <button class="cta-btn" (click)="triggerEscalation()" style="background-color: var(--color-accent-teal); color: white; margin-top: 8px;">
+                    <button type="button" class="cta-btn escalation-cta-btn" (click)="triggerEscalation()">
                       👤 Hablar con un agente
                     </button>
                   }
 
                   @if (msg.options && msg.options.length > 0) {
-                    <div class="faq-options-container" style="display: flex; flex-direction: column; gap: 8px; margin-top: 12px;">
+                    <div class="faq-options-container">
                       @for (faq of msg.options; track faq.id) {
-                        <button 
-                          (click)="selectOption(faq)" 
-                          style="background-color: #EBF4FD; color: var(--bot-blue); border: 1px solid #D6E9FC; border-radius: 8px; padding: 8px; text-align: left; cursor: pointer; font-family: var(--font-body); font-size: 13px; transition: all 0.2s;">
+                        <button type="button" class="faq-option-btn" (click)="selectOption(faq)">
                           {{ faq.questions }}
                         </button>
                       }
                     </div>
                   }
                 </div>
-              </div> 
+              </div>
             }
 
             @if (isTyping()) {
               <div class="message-row bot">
-                <div class="bot-avatar" style="background: transparent; border: none; overflow: visible; display: flex; align-items: center; justify-content: center; width: 34px; height: 34px;">
+                <div class="bot-avatar robot-avatar">
                   <hsi-robot-logo size="34px" [followMouse]="false"></hsi-robot-logo>
                 </div>
                 <div class="message-bubble bot-bubble typing-bubble">
@@ -161,10 +184,10 @@ export interface ChatMessage {
                 </div>
               </div>
             }
-          </div> 
-          
+          </div>
+
           <form class="chat-input-bar" (submit)="onSubmit($event)">
-            <textarea 
+            <textarea
               rows="1"
               [(ngModel)]="userInput"
               name="userInput"
@@ -172,18 +195,16 @@ export interface ChatMessage {
               (keydown.enter)="onEnterKey($event)"
               #inputTextarea
             ></textarea>
-            
+
             <button type="submit" class="send-btn" [disabled]="!userInput.trim() || isTyping()">
               <span class="material-icons">send</span>
             </button>
           </form>
-
-        </div> 
-      </div> 
+        </div>
+      </div>
     }
   `,
   styles: [`
-    /* FAB Button style */
     .bot-fab-container {
       position: fixed;
       bottom: 32px;
@@ -221,14 +242,6 @@ export interface ChatMessage {
       white-space: nowrap;
     }
 
-    .bot-fab-label {
-      font-family: var(--font-heading);
-      font-size: 13px;
-      font-weight: 600;
-      color: var(--bot-blue);
-      text-shadow: 0 1px 2px rgba(255,255,255,0.8);
-    }
-
     .bot-fab {
       width: 72px;
       height: 72px;
@@ -239,6 +252,7 @@ export interface ChatMessage {
       border: none !important;
       cursor: pointer;
       position: relative;
+      overflow: visible;
       display: flex;
       align-items: center;
       justify-content: center;
@@ -250,42 +264,6 @@ export interface ChatMessage {
       transform: scale(1.1);
     }
 
-    .notification-dot {
-      position: absolute;
-      width: 10px;
-      height: 10px;
-      background-color: var(--bot-yellow);
-      border-radius: 50%;
-      top: 4px;
-      right: 4px;
-      border: 1.5px solid white;
-    }
-
-    .fab-bot-icon {
-      width: 28px;
-      height: 20px;
-      border: 3px solid white;
-      border-radius: 5px;
-      position: relative;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-    }
-
-    .bot-eyes {
-      display: flex;
-      gap: 4px;
-    }
-
-    .bot-eyes::before, .bot-eyes::after {
-      content: '';
-      width: 4px;
-      height: 4px;
-      background-color: var(--bot-yellow);
-      border-radius: 50%;
-    }
-
-    /* Modal Overlay */
     .chat-overlay {
       position: fixed;
       top: 0;
@@ -325,7 +303,6 @@ export interface ChatMessage {
       }
     }
 
-    /* Header */
     .chat-header {
       background: var(--bot-blue-gradient);
       height: 64px;
@@ -343,34 +320,15 @@ export interface ChatMessage {
     }
 
     .header-bot-icon {
-      width: 32px;
-      height: 32px;
-      border-radius: var(--radius-bot);
-      background: var(--bot-fab-gradient);
-      border: 1.5px solid rgba(255,255,255,0.6);
+      width: 44px;
+      height: 44px;
+      background: transparent;
+      border: none;
+      overflow: visible;
       display: flex;
       align-items: center;
       justify-content: center;
     }
-
-    .bot-eyes-mini {
-      width: 16px;
-      height: 12px;
-      border: 2px solid white;
-      border-radius: 3px;
-      position: relative;
-    }
-    .bot-eyes-mini::before, .bot-eyes-mini::after {
-      content: '';
-      position: absolute;
-      width: 3px;
-      height: 3px;
-      background-color: var(--bot-yellow);
-      border-radius: 50%;
-      top: 2px;
-    }
-    .bot-eyes-mini::before { left: 2px; }
-    .bot-eyes-mini::after { right: 2px; }
 
     .header-info {
       display: flex;
@@ -425,7 +383,6 @@ export interface ChatMessage {
       opacity: 1;
     }
 
-    /* Chat History */
     .chat-history {
       flex: 1;
       background-color: var(--color-bg-secondary);
@@ -489,6 +446,14 @@ export interface ChatMessage {
       margin-top: 4px;
     }
 
+    .bot-avatar.robot-avatar {
+      width: 34px;
+      height: 34px;
+      background: transparent;
+      border: none;
+      overflow: visible;
+    }
+
     .bot-avatar.agent-avatar {
       background: var(--bot-blue-gradient);
     }
@@ -504,6 +469,11 @@ export interface ChatMessage {
       font-family: var(--font-body);
       font-size: 14px;
       line-height: 1.5;
+    }
+
+    .message-text {
+      white-space: pre-wrap;
+      margin: 0;
     }
 
     .bot-bubble {
@@ -531,7 +501,6 @@ export interface ChatMessage {
       background-color: #FFF9F3 !important;
     }
 
-    /* CTA Button inside bot message */
     .cta-btn {
       margin-top: 8px;
       background-color: var(--bot-blue);
@@ -551,7 +520,38 @@ export interface ChatMessage {
       background-color: #2F7CE5;
     }
 
-    /* Input Bar */
+    .escalation-cta-btn {
+      background-color: var(--color-accent-teal);
+    }
+
+    .escalation-cta-btn:hover {
+      background-color: var(--color-accent-teal-hover);
+    }
+
+    .faq-options-container {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-top: 12px;
+    }
+
+    .faq-option-btn {
+      background-color: #EBF4FD;
+      color: var(--bot-blue);
+      border: 1px solid #D6E9FC;
+      border-radius: 8px;
+      padding: 8px;
+      text-align: left;
+      cursor: pointer;
+      font-family: var(--font-body);
+      font-size: 13px;
+      transition: all 0.2s;
+    }
+
+    .faq-option-btn:hover {
+      background-color: #D6E9FC;
+    }
+
     .chat-input-bar {
       background-color: var(--color-bg-primary);
       border-top: 1px solid var(--color-border);
@@ -598,7 +598,6 @@ export interface ChatMessage {
       cursor: not-allowed;
     }
 
-    /* Typing Dots */
     .typing-bubble {
       padding: 12px 16px;
     }
@@ -620,7 +619,6 @@ export interface ChatMessage {
     .typing-indicator span:nth-child(1) { animation-delay: -0.32s; }
     .typing-indicator span:nth-child(2) { animation-delay: -0.16s; }
 
-    /* Confirm Overlay */
     .confirm-overlay {
       position: absolute;
       top: 0;
@@ -647,7 +645,7 @@ export interface ChatMessage {
       border-radius: 12px;
       width: 80%;
       text-align: center;
-      box-shadow: 0 4px 16px rgba(0,0,0,0.25);
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25);
       display: flex;
       flex-direction: column;
       gap: 12px;
@@ -715,63 +713,47 @@ export interface ChatMessage {
     }
   `]
 })
-export class ChatbotWidgetComponent implements AfterViewChecked, OnInit {
-  @ViewChild('scrollContainer') private scrollContainer!: ElementRef;
-  @ViewChild('inputTextarea') private inputTextarea!: ElementRef;
-  private router = inject(Router);
+export class ChatbotWidgetComponent implements AfterViewChecked {
+  @ViewChild('scrollContainer') private scrollContainer?: ElementRef<HTMLDivElement>;
+  @ViewChild('inputTextarea') private inputTextarea?: ElementRef<HTMLTextAreaElement>;
+
+  private readonly router = inject(Router);
+  private readonly http = inject(HttpClient);
+  private readonly ticketService = inject(TicketService);
+  private readonly destroyRef = inject(DestroyRef);
+
   failedAttempts = 0;
-  private http = inject(HttpClient);
-  private ticketService = inject(TicketService);
-
-  hasToastNotification = computed(() => !!this.ticketService.toastMessage());
-
-  isOpen = signal(sessionStorage.getItem('hsi_chat_open') === 'true');
-  isTyping = signal(false);
-  confirmAction = signal<'reset' | 'close' | null>(null);
   userInput = '';
   private shouldAutoScroll = true;
+
+  hasToastNotification = computed(() => !!this.ticketService.toastMessage());
+  isOpen = signal(sessionStorage.getItem(CHAT_OPEN_KEY) === 'true');
+  isTyping = signal(false);
+  confirmAction = signal<'reset' | 'close' | null>(null);
   showNewMessagesBanner = signal(false);
   hasUnreadMessages = signal(false);
-
   messages = signal<ChatMessage[]>(this.loadSavedMessages());
-
-  private loadSavedMessages(): ChatMessage[] {
-    const saved = sessionStorage.getItem('hsi_chat_messages');
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        parsed.forEach((m: any) => m.timestamp = new Date(m.timestamp));
-        return parsed;
-      } catch (e) {
-        console.error("Error leyendo historial", e);
-      }
-    }
-
-    return [
-      {
-        id: 'msg_1',
-        sender: 'bot',
-        content: '¡Hola! Soy el asistente virtual de HSI. ¿En qué te puedo ayudar hoy?',
-        timestamp: new Date()
-      }
-    ];
-  }
 
   constructor() {
     effect(() => {
-      sessionStorage.setItem('hsi_chat_messages', JSON.stringify(this.messages()));
+      try {
+        sessionStorage.setItem(CHAT_MESSAGES_KEY, JSON.stringify(this.messages()));
+      } catch {
+        // Ignorar errores de cuota de sessionStorage
+      }
     });
 
     effect(() => {
-      sessionStorage.setItem('hsi_chat_open', String(this.isOpen()));
+      try {
+        sessionStorage.setItem(CHAT_OPEN_KEY, String(this.isOpen()));
+      } catch {
+        // Ignorar errores de cuota de sessionStorage
+      }
     });
 
     effect(() => {
       this.ticketService.isChatOpen.set(this.isOpen());
     });
-  }
-
-  ngOnInit(): void {
   }
 
   ngAfterViewChecked(): void {
@@ -844,14 +826,8 @@ export class ChatbotWidgetComponent implements AfterViewChecked, OnInit {
   }
 
   resetChat(): void {
-    this.messages.set([
-      {
-        id: 'msg_1',
-        sender: 'bot',
-        content: '¡Hola! Soy el asistente virtual de HSI. ¿En qué te puedo ayudar hoy?',
-        timestamp: new Date()
-      }
-    ]);
+    this.failedAttempts = 0;
+    this.messages.set([this.createWelcomeMessage()]);
     this.shouldAutoScroll = true;
     this.showNewMessagesBanner.set(false);
     this.hasUnreadMessages.set(false);
@@ -859,7 +835,6 @@ export class ChatbotWidgetComponent implements AfterViewChecked, OnInit {
   }
 
   onEnterKey(event: Event): void {
-    // Previene el salto de línea y envía el mensaje
     event.preventDefault();
     this.onSubmit();
   }
@@ -875,34 +850,33 @@ export class ChatbotWidgetComponent implements AfterViewChecked, OnInit {
     this.isTyping.set(true);
     setTimeout(() => this.scrollToBottom(), 50);
 
-    const token = sessionStorage.getItem('hsi_token');
-    const headers = new HttpHeaders().set('Authorization', `Bearer ${token}`);
-
-    // 2. Enviamos la pregunta junto con el número de intentos fallidos acumulados
-    this.http.post<{ answer: string, isCTA: boolean, options: any[], failedAttempts: number }>(
-      '/api/chatbot/ask', 
-      { question: input, failedAttempts: this.failedAttempts }, 
-      { headers }
-    ).subscribe({
-      next: (res) => {
-        this.isTyping.set(false);
-        
-        // 3. Actualizamos el contador local con lo que devuelve el backend
-        this.failedAttempts = res.failedAttempts ?? 0;
-
-        this.addMessage('bot', res.answer, { isCTA: res.isCTA, options: res.options });
-        setTimeout(() => this.scrollToBottom(), 50);
-      },
-      error: (err) => {
-        console.error('Error al consultar el chatbot:', err);
-        this.isTyping.set(false);
-        this.addMessage('bot', 'Tuve un inconveniente al procesar tu consulta. Por favor, intentá nuevamente o creá un ticket de soporte.', { isCTA: true });
-        setTimeout(() => this.scrollToBottom(), 50);
-      }
-    });
+    this.http
+      .post<ChatbotAskResponse>('/api/chatbot/ask', {
+        question: input,
+        failedAttempts: this.failedAttempts
+      })
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: res => {
+          this.isTyping.set(false);
+          this.failedAttempts = res.failedAttempts ?? 0;
+          this.addMessage('bot', res.answer, { isCTA: res.isCTA, options: res.options });
+          setTimeout(() => this.scrollToBottom(), 50);
+        },
+        error: err => {
+          console.error('Error al consultar el chatbot:', err);
+          this.isTyping.set(false);
+          this.addMessage(
+            'bot',
+            'Tuve un inconveniente al procesar tu consulta. Por favor, intentá nuevamente o creá un ticket de soporte.',
+            { isCTA: true }
+          );
+          setTimeout(() => this.scrollToBottom(), 50);
+        }
+      });
   }
 
-  selectOption(faq: any): void {
+  selectOption(faq: Faq): void {
     this.failedAttempts = 0;
     this.shouldAutoScroll = true;
 
@@ -927,9 +901,18 @@ export class ChatbotWidgetComponent implements AfterViewChecked, OnInit {
     }, 800);
   }
 
-  private addMessage(sender: 'bot' | 'user' | 'agent', content: string, extra?: Partial<ChatMessage>): void {
+  triggerCTA(): void {
+    this.closeChat();
+    this.router.navigate(['/home/tickets'], { queryParams: { view: 'create' } });
+  }
+
+  private addMessage(
+    sender: 'bot' | 'user' | 'agent',
+    content: string,
+    extra?: Partial<ChatMessage>
+  ): void {
     const newMsg: ChatMessage = {
-      id: 'msg_' + Math.random(),
+      id: this.createMessageId(),
       sender,
       content,
       timestamp: new Date(),
@@ -937,7 +920,7 @@ export class ChatbotWidgetComponent implements AfterViewChecked, OnInit {
     };
 
     const wasUserScrollingUp = !this.shouldAutoScroll && sender !== 'user';
-    this.messages.set([...this.messages(), newMsg]);
+    this.messages.update(list => [...list, newMsg]);
 
     if (wasUserScrollingUp) {
       this.showNewMessagesBanner.set(true);
@@ -947,10 +930,10 @@ export class ChatbotWidgetComponent implements AfterViewChecked, OnInit {
 
   private simulateEscalation(): void {
     setTimeout(() => {
-      this.messages.set([
-        ...this.messages(),
+      this.messages.update(list => [
+        ...list,
         {
-          id: 'msg_' + Math.random(),
+          id: this.createMessageId(),
           sender: 'bot',
           content: 'Te estoy conectando con un agente de soporte...',
           timestamp: new Date(),
@@ -959,14 +942,40 @@ export class ChatbotWidgetComponent implements AfterViewChecked, OnInit {
       ]);
 
       setTimeout(() => {
-        this.addMessage('agent', 'Hola, soy Yanina del equipo de soporte. Decime cuál es tu consulta y lo resolvemos.');
+        this.addMessage(
+          'agent',
+          'Hola, soy Yanina del equipo de soporte. Decime cuál es tu consulta y lo resolvemos.'
+        );
       }, 1500);
     }, 1000);
   }
 
-  triggerCTA(): void {
-    this.closeChat();
-    this.router.navigate(['/home/tickets'], { queryParams: { view: 'create' } });
+  private loadSavedMessages(): ChatMessage[] {
+    const saved = sessionStorage.getItem(CHAT_MESSAGES_KEY);
+    if (saved) {
+      try {
+        const parsed = JSON.parse(saved) as ChatMessage[];
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          return parsed.map(m => ({ ...m, timestamp: new Date(m.timestamp) }));
+        }
+      } catch (e) {
+        console.error('Error leyendo historial:', e);
+      }
+    }
+    return [this.createWelcomeMessage()];
+  }
+
+  private createWelcomeMessage(): ChatMessage {
+    return {
+      id: 'msg_1',
+      sender: 'bot',
+      content: '¡Hola! Soy el asistente virtual de HSI. ¿En qué te puedo ayudar hoy?',
+      timestamp: new Date()
+    };
+  }
+
+  private createMessageId(): string {
+    return `msg_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
   }
 
   private scrollToBottom(): void {
@@ -977,6 +986,8 @@ export class ChatbotWidgetComponent implements AfterViewChecked, OnInit {
     try {
       const el = this.scrollContainer.nativeElement;
       el.scrollTop = el.scrollHeight;
-    } catch (err) { }
+    } catch {
+      // Ignorar si el elemento aún no está disponible
+    }
   }
 }

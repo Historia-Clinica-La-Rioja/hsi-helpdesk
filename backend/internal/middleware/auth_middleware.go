@@ -1,52 +1,113 @@
 package middleware
 
 import (
-    "net/http"
-    "strings"
+	"net/http"
+	"strings"
 
-    "github.com/Historia-Clinica-La-Rioja/hsi-helpdesk/pkg/jwt"
-    "github.com/gin-gonic/gin"
+	"github.com/Historia-Clinica-La-Rioja/hsi-helpdesk/pkg/jwt"
+	"github.com/gin-gonic/gin"
+	"go.mongodb.org/mongo-driver/bson/primitive"
 )
 
+const (
+	maxTokenLength = 2048
+	ctxUserIDKey   = "user_id"
+	ctxUserRoleKey = "user_role"
+)
+
+var validRoles = map[string]struct{}{
+	"user":  {},
+	"agent": {},
+	"owner": {},
+	"admin": {},
+}
+
 func AuthMiddleware() gin.HandlerFunc {
-    return func(c *gin.Context) {
-        // 1. Obtener el header Authorization
-        authHeader := c.GetHeader("Authorization")
-        if authHeader == "" {
-            c.JSON(http.StatusUnauthorized, gin.H{"error": "Falta el token de autorización"})
-            c.Abort()
-            return
-        }
+	return func(c *gin.Context) {
+		tokenString, ok := extractBearerToken(c.GetHeader("Authorization"))
+		if !ok {
+			abortUnauthorized(c, "Token de autorización faltante o con formato inválido")
+			return
+		}
 
-        parts := strings.Split(authHeader, " ")
-        if len(parts) != 2 || parts[0] != "Bearer" {
-            c.JSON(http.StatusUnauthorized, gin.H{"error": "Formato de token inválido"})
-            c.Abort()
-            return
-        }
+		claims, err := jwt.ValidateToken(tokenString)
+		if err != nil || claims == nil {
+			abortUnauthorized(c, "Token inválido o expirado")
+			return
+		}
 
-        tokenString := parts[1]
+		userID, ok := claims["user_id"].(string)
+		if !ok || userID == "" {
+			abortUnauthorized(c, "Token inválido")
+			return
+		}
+		if _, err := primitive.ObjectIDFromHex(userID); err != nil {
+			abortUnauthorized(c, "Token inválido")
+			return
+		}
 
-        claims, err := jwt.ValidateToken(tokenString)
-        if err != nil {
-            c.JSON(http.StatusUnauthorized, gin.H{"error": "Token inválido o expirado: " + err.Error()})
-            c.Abort()
-            return
-        }
+		role, ok := claims["role"].(string)
+		role = strings.TrimSpace(role)
+		if !ok {
+			abortUnauthorized(c, "Token inválido")
+			return
+		}
+		if _, allowed := validRoles[strings.ToLower(role)]; !allowed {
+			abortUnauthorized(c, "Permisos inválidos en el token")
+			return
+		}
 
-        userID, ok := claims["user_id"].(string)
-        if !ok {
-            c.JSON(http.StatusUnauthorized, gin.H{"error": "Token corrupto: no contiene el ID del usuario"})
-            c.Abort()
-            return
-        }
+		c.Header("Cache-Control", "no-store")
+		c.Header("Pragma", "no-cache")
 
-        c.Set("user_id", userID)
-        
-        if role, ok := claims["role"].(string); ok {
-            c.Set("user_role", role)
-        }
+		c.Set(ctxUserIDKey, userID)
+		c.Set(ctxUserRoleKey, role)
 
-        c.Next()
-    }
+		c.Next()
+	}
+}
+
+// RequireRoles restringe rutas a roles específicos (ej: RequireRoles("agent", "owner"))
+func RequireRoles(allowedRoles ...string) gin.HandlerFunc {
+	allowed := make(map[string]struct{}, len(allowedRoles))
+	for _, r := range allowedRoles {
+		allowed[strings.ToLower(r)] = struct{}{}
+	}
+
+	return func(c *gin.Context) {
+		roleVal, exists := c.Get(ctxUserRoleKey)
+		roleStr, ok := roleVal.(string)
+		if !exists || !ok {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "Acceso denegado"})
+			return
+		}
+
+		if _, permitted := allowed[strings.ToLower(roleStr)]; !permitted {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "No tenés permisos para realizar esta acción"})
+			return
+		}
+
+		c.Next()
+	}
+}
+
+// --- Helpers internos ---
+
+func extractBearerToken(authHeader string) (string, bool) {
+	parts := strings.Fields(authHeader)
+	if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") {
+		return "", false
+	}
+
+	token := parts[1]
+	if token == "" || len(token) > maxTokenLength {
+		return "", false
+	}
+
+	return token, true
+}
+
+func abortUnauthorized(c *gin.Context, message string) {
+	c.Header("WWW-Authenticate", `Bearer realm="hsi-helpdesk"`)
+	c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": message})
 }

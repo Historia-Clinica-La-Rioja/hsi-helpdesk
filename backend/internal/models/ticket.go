@@ -6,7 +6,6 @@ import (
 	"go.mongodb.org/mongo-driver/bson/primitive"
 )
 
-// DBTicket represents the schema of the Tickets collection in MongoDB
 type DBTicket struct {
 	ID          primitive.ObjectID  `bson:"_id,omitempty" json:"id"`
 	Title       string              `bson:"title" json:"title"`
@@ -31,61 +30,57 @@ type DBTicket struct {
 	ResolvedBy       *primitive.ObjectID `bson:"resolved_by,omitempty" json:"resolved_by,omitempty"`
 }
 
-// DBMessage represents the schema of the Messages collection in MongoDB
 type DBMessage struct {
 	ID          primitive.ObjectID `bson:"_id,omitempty" json:"id"`
 	TicketID    primitive.ObjectID `bson:"ticket_id" json:"ticket_id"`
-	SenderID    string             `bson:"sender_id" json:"sender_id"` // ObjectID as string, or "bot"
-	Role        string             `bson:"role" json:"role"`           // "bot", "user", "agent"
+	SenderID    string             `bson:"sender_id" json:"sender_id"`
+	Role        string             `bson:"role" json:"role"`
 	Text        string             `bson:"text" json:"text"`
 	Attachments []string           `bson:"attachments" json:"attachments"`
 	SentAt      time.Time          `bson:"sent_at" json:"sent_at"`
 }
 
-// AuditLog represents the schema of the Audits_Logs collection in MongoDB
 type AuditLog struct {
 	ID          primitive.ObjectID `bson:"_id,omitempty" json:"id"`
 	TicketID    primitive.ObjectID `bson:"ticket_id" json:"ticket_id"`
 	UserID      primitive.ObjectID `bson:"user_id" json:"user_id"`
-	Type        string             `bson:"type" json:"type"` // "MESSAGE", etc.
+	Type        string             `bson:"type" json:"type"`
 	Description string             `bson:"description" json:"description"`
 	InsertedAt  time.Time          `bson:"inserted_at" json:"inserted_at"`
 }
 
-// DBTag represents the schema of the Tags collection in MongoDB
 type DBTag struct {
 	ID   primitive.ObjectID `bson:"_id,omitempty" json:"id"`
 	Name string             `bson:"name" json:"name"`
 }
 
-// DBInstitution represents the schema of the InstitutionHSI collection in MongoDB
 type DBInstitution struct {
 	ID    primitive.ObjectID `bson:"_id,omitempty" json:"id"`
-	IntID int                `bson:"id" json:"id"`
+	IntID int                `bson:"id" json:"hsi_id,omitempty"`
 	Name  string             `bson:"name" json:"name"`
 	Email string             `bson:"email" json:"email"`
 }
 
-// APITicket is the populated structure returned to/received from the Angular frontend
 type APITicket struct {
-	ID          string       `json:"id"`
-	Title       string       `json:"title"`
-	Description string       `json:"description"`
-	UserID      string       `json:"user_id"`
-	Institution string       `json:"institution"`
-	Priority    string       `json:"priority"`
-	Status      string       `json:"status"`
-	Tags        []string     `json:"tags"`
-	Attachments []string     `json:"attachments"`
-	CreatedAt   time.Time    `json:"created_at"`
-	UpdatedAt   time.Time    `json:"updated_at"`
-	Messages    []APIMessage `json:"messages,omitempty"`
-	EditCount   int          `json:"editCount"`
-	AssignedTo  string       `json:"assigned_to,omitempty"`
-	ClosedAt    *time.Time   `json:"closed_at,omitempty"`
-	ResolvedAt  *time.Time   `json:"resolved_at,omitempty"`
-	ReopenedAt  *time.Time   `json:"reopened_at,omitempty"`
-	TransferReason string    `json:"transfer_reason,omitempty"`
+	ID               string       `json:"id"`
+	Title            string       `json:"title"`
+	Description      string       `json:"description"`
+	UserID           string       `json:"user_id"`
+	Institution      string       `json:"institution"`
+	Priority         string       `json:"priority"`
+	Status           string       `json:"status"`
+	Tags             []string     `json:"tags"`
+	Attachments      []string     `json:"attachments"`
+	CreatedAt        time.Time    `json:"created_at"`
+	UpdatedAt        time.Time    `json:"updated_at"`
+	Messages         []APIMessage `json:"messages,omitempty"`
+	EditCount        int          `json:"editCount"`
+	AssignedTo       string       `json:"assigned_to,omitempty"`
+	AgentName        string       `json:"agent_name,omitempty"`
+	ClosedAt         *time.Time   `json:"closed_at,omitempty"`
+	ResolvedAt       *time.Time   `json:"resolved_at,omitempty"`
+	ReopenedAt       *time.Time   `json:"reopened_at,omitempty"`
+	TransferReason   string       `json:"transfer_reason,omitempty"`
 	CloseRequested   bool         `json:"close_requested"`
 	CloseRequestedBy string       `json:"close_requested_by,omitempty"`
 	CloseRejectedAt  *time.Time   `json:"close_rejected_at,omitempty"`
@@ -94,11 +89,21 @@ type APITicket struct {
 	CreatorEmail     string       `json:"creator_email,omitempty"`
 }
 
-// APIMessage is the comment message returned to the frontend
 type APIMessage struct {
 	ID        string    `json:"id"`
 	SenderID  string    `json:"sender_id"`
 	Role      string    `json:"role"`
 	Content   string    `json:"content"`
 	CreatedAt time.Time `json:"created_at"`
+}
+
+type APIAgent struct {
+	ID             string `json:"id"`
+	Username       string `json:"username"`
+	Role           string `json:"role"`
+	IsActive       bool   `json:"is_active"`
+	FirstName      string `json:"first_name"`
+	LastName       string `json:"last_name"`
+	Specialization string `json:"specialization"`
+	ActiveChats    int    `json:"active_chats"`
 }

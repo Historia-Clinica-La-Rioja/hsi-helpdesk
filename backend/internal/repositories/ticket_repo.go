@@ -2,12 +2,24 @@ package repositories
 
 import (
 	"context"
+	"regexp"
 	"time"
 
 	"github.com/Historia-Clinica-La-Rioja/hsi-helpdesk/internal/models"
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
 	"go.mongodb.org/mongo-driver/mongo"
+	"go.mongodb.org/mongo-driver/mongo/options"
+)
+
+const (
+	defaultTimeout = 5 * time.Second
+	listTimeout    = 10 * time.Second
+)
+
+var (
+	resolvedStateID, _ = primitive.ObjectIDFromHex("6a20234c2660243a1e9df8a6")
+	closedStateID, _   = primitive.ObjectIDFromHex("6a20234c2660243a1e9df8a7")
 )
 
 type TicketRepository interface {
@@ -22,12 +34,14 @@ type TicketRepository interface {
 	FindUserByID(id primitive.ObjectID) (*models.User, error)
 	GetAgents() ([]models.User, error)
 	CountActiveTicketsByAgent(agentID primitive.ObjectID) (int, error)
+	CountActiveTicketsByAgents(agentIDs []primitive.ObjectID) (map[primitive.ObjectID]int, error)
 
 	FindPriorityByName(name string) (*models.Priority, error)
 	FindPriorityByID(id primitive.ObjectID) (*models.Priority, error)
 
 	InsertMessage(msg *models.DBMessage) error
 	GetMessagesByTicketID(ticketID primitive.ObjectID) ([]models.DBMessage, error)
+	GetMessagesByTicketIDs(ticketIDs []primitive.ObjectID) (map[primitive.ObjectID][]models.DBMessage, error)
 	InsertAuditLog(log *models.AuditLog) error
 
 	FindTagByName(name string) (*models.DBTag, error)
@@ -63,14 +77,14 @@ func NewTicketRepository(db *mongo.Database) TicketRepository {
 }
 
 func (r *ticketRepository) Create(ticket *models.DBTicket) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), defaultTimeout)
 	defer cancel()
 	_, err := r.ticketsCol.InsertOne(ctx, ticket)
 	return err
 }
 
 func (r *ticketRepository) GetTickets(createdByID *primitive.ObjectID) ([]models.DBTicket, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), listTimeout)
 	defer cancel()
 
 	filter := bson.M{}
@@ -92,7 +106,7 @@ func (r *ticketRepository) GetTickets(createdByID *primitive.ObjectID) ([]models
 }
 
 func (r *ticketRepository) GetTicketByID(id primitive.ObjectID) (*models.DBTicket, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), defaultTimeout)
 	defer cancel()
 
 	var ticket models.DBTicket
@@ -104,7 +118,7 @@ func (r *ticketRepository) GetTicketByID(id primitive.ObjectID) (*models.DBTicke
 }
 
 func (r *ticketRepository) Update(ticket *models.DBTicket) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), defaultTimeout)
 	defer cancel()
 
 	filter := bson.M{"_id": ticket.ID}
@@ -130,7 +144,7 @@ func (r *ticketRepository) Update(ticket *models.DBTicket) error {
 }
 
 func (r *ticketRepository) FindInstitutionByName(name string) (*models.DBInstitution, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), defaultTimeout)
 	defer cancel()
 
 	var inst models.DBInstitution
@@ -142,7 +156,7 @@ func (r *ticketRepository) FindInstitutionByName(name string) (*models.DBInstitu
 }
 
 func (r *ticketRepository) FindInstitutionByID(id primitive.ObjectID) (*models.DBInstitution, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), defaultTimeout)
 	defer cancel()
 
 	var inst models.DBInstitution
@@ -159,30 +173,27 @@ func (r *ticketRepository) FindOrCreateInstitutionByName(name string) (*models.D
 		return inst, nil
 	}
 
-	// Create if not found
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), defaultTimeout)
 	defer cancel()
 
-	// Get total count of institutions to make a unique int ID
 	count, _ := r.institutionsCol.CountDocuments(ctx, bson.M{})
-	intID := int(count) + 200 // Offset so it doesn't conflict easily
+	intID := int(count) + 200
 
 	newInst := models.DBInstitution{
 		ID:    primitive.NewObjectID(),
 		IntID: intID,
 		Name:  name,
-		Email: "contacto@" + name + ".larioja.gob.ar", // Placeholder email
+		Email: "contacto@" + name + ".larioja.gob.ar",
 	}
 
-	_, err = r.institutionsCol.InsertOne(ctx, &newInst)
-	if err != nil {
+	if _, err = r.institutionsCol.InsertOne(ctx, &newInst); err != nil {
 		return nil, err
 	}
 	return &newInst, nil
 }
 
 func (r *ticketRepository) FindUserByID(id primitive.ObjectID) (*models.User, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), defaultTimeout)
 	defer cancel()
 
 	var u models.User
@@ -194,17 +205,18 @@ func (r *ticketRepository) FindUserByID(id primitive.ObjectID) (*models.User, er
 }
 
 func (r *ticketRepository) InsertMessage(msg *models.DBMessage) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), defaultTimeout)
 	defer cancel()
 	_, err := r.messagesCol.InsertOne(ctx, msg)
 	return err
 }
 
 func (r *ticketRepository) GetMessagesByTicketID(ticketID primitive.ObjectID) ([]models.DBMessage, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), defaultTimeout)
 	defer cancel()
 
-	cursor, err := r.messagesCol.Find(ctx, bson.M{"ticket_id": ticketID})
+	opts := options.Find().SetSort(bson.D{{Key: "sent_at", Value: 1}})
+	cursor, err := r.messagesCol.Find(ctx, bson.M{"ticket_id": ticketID}, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -217,15 +229,42 @@ func (r *ticketRepository) GetMessagesByTicketID(ticketID primitive.ObjectID) ([
 	return msgs, nil
 }
 
+func (r *ticketRepository) GetMessagesByTicketIDs(ticketIDs []primitive.ObjectID) (map[primitive.ObjectID][]models.DBMessage, error) {
+	grouped := make(map[primitive.ObjectID][]models.DBMessage, len(ticketIDs))
+	if len(ticketIDs) == 0 {
+		return grouped, nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), listTimeout)
+	defer cancel()
+
+	opts := options.Find().SetSort(bson.D{{Key: "sent_at", Value: 1}})
+	cursor, err := r.messagesCol.Find(ctx, bson.M{"ticket_id": bson.M{"$in": ticketIDs}}, opts)
+	if err != nil {
+		return nil, err
+	}
+	defer cursor.Close(ctx)
+
+	var msgs []models.DBMessage
+	if err := cursor.All(ctx, &msgs); err != nil {
+		return nil, err
+	}
+
+	for _, m := range msgs {
+		grouped[m.TicketID] = append(grouped[m.TicketID], m)
+	}
+	return grouped, nil
+}
+
 func (r *ticketRepository) InsertAuditLog(log *models.AuditLog) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), defaultTimeout)
 	defer cancel()
 	_, err := r.auditsCol.InsertOne(ctx, log)
 	return err
 }
 
 func (r *ticketRepository) GetAgents() ([]models.User, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), listTimeout)
 	defer cancel()
 
 	filter := bson.M{"role": bson.M{"$in": []string{"agent", "Agent", "AGENT", "owner", "Owner", "OWNER"}}}
@@ -243,7 +282,7 @@ func (r *ticketRepository) GetAgents() ([]models.User, error) {
 }
 
 func (r *ticketRepository) FindPriorityByName(name string) (*models.Priority, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), defaultTimeout)
 	defer cancel()
 
 	var priority models.Priority
@@ -255,7 +294,7 @@ func (r *ticketRepository) FindPriorityByName(name string) (*models.Priority, er
 }
 
 func (r *ticketRepository) FindPriorityByID(id primitive.ObjectID) (*models.Priority, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), defaultTimeout)
 	defer cancel()
 
 	var priority models.Priority
@@ -267,11 +306,11 @@ func (r *ticketRepository) FindPriorityByID(id primitive.ObjectID) (*models.Prio
 }
 
 func (r *ticketRepository) FindTagByName(name string) (*models.DBTag, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), defaultTimeout)
 	defer cancel()
 
 	var tag models.DBTag
-	filter := bson.M{"name": bson.M{"$regex": "^" + name + "$", "$options": "i"}}
+	filter := bson.M{"name": bson.M{"$regex": "^" + regexp.QuoteMeta(name) + "$", "$options": "i"}}
 	err := r.tagsCol.FindOne(ctx, filter).Decode(&tag)
 	if err != nil {
 		return nil, err
@@ -280,7 +319,7 @@ func (r *ticketRepository) FindTagByName(name string) (*models.DBTag, error) {
 }
 
 func (r *ticketRepository) FindTagByID(id primitive.ObjectID) (*models.DBTag, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), defaultTimeout)
 	defer cancel()
 
 	var tag models.DBTag
@@ -297,7 +336,7 @@ func (r *ticketRepository) FindOrCreateTagByName(name string) (*models.DBTag, er
 		return tag, nil
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), defaultTimeout)
 	defer cancel()
 
 	newTag := models.DBTag{
@@ -305,15 +344,14 @@ func (r *ticketRepository) FindOrCreateTagByName(name string) (*models.DBTag, er
 		Name: name,
 	}
 
-	_, err = r.tagsCol.InsertOne(ctx, &newTag)
-	if err != nil {
+	if _, err = r.tagsCol.InsertOne(ctx, &newTag); err != nil {
 		return nil, err
 	}
 	return &newTag, nil
 }
 
 func (r *ticketRepository) GetAllTags() ([]models.DBTag, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), defaultTimeout)
 	defer cancel()
 
 	cursor, err := r.tagsCol.Find(ctx, bson.M{})
@@ -330,12 +368,12 @@ func (r *ticketRepository) GetAllTags() ([]models.DBTag, error) {
 }
 
 func (r *ticketRepository) FindUsersByIDs(ids []primitive.ObjectID) ([]models.User, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
 	if len(ids) == 0 {
 		return []models.User{}, nil
 	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), defaultTimeout)
+	defer cancel()
 
 	cursor, err := r.usersCol.Find(ctx, bson.M{"_id": bson.M{"$in": ids}})
 	if err != nil {
@@ -351,12 +389,12 @@ func (r *ticketRepository) FindUsersByIDs(ids []primitive.ObjectID) ([]models.Us
 }
 
 func (r *ticketRepository) FindInstitutionsByIDs(ids []primitive.ObjectID) ([]models.DBInstitution, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
 	if len(ids) == 0 {
 		return []models.DBInstitution{}, nil
 	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), defaultTimeout)
+	defer cancel()
 
 	cursor, err := r.institutionsCol.Find(ctx, bson.M{"_id": bson.M{"$in": ids}})
 	if err != nil {
@@ -369,20 +407,16 @@ func (r *ticketRepository) FindInstitutionsByIDs(ids []primitive.ObjectID) ([]mo
 		return nil, err
 	}
 	return insts, nil
-
 }
 
 func (r *ticketRepository) CountActiveTicketsByAgent(agentID primitive.ObjectID) (int, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), defaultTimeout)
 	defer cancel()
-
-	resueltoID, _ := primitive.ObjectIDFromHex("6a20234c2660243a1e9df8a6")
-	cerradoID, _ := primitive.ObjectIDFromHex("6a20234c2660243a1e9df8a7")
 
 	filter := bson.M{
 		"assigned_to": agentID,
 		"state_id": bson.M{
-			"$nin": []primitive.ObjectID{resueltoID, cerradoID},
+			"$nin": []primitive.ObjectID{resolvedStateID, closedStateID},
 		},
 	}
 
@@ -393,3 +427,42 @@ func (r *ticketRepository) CountActiveTicketsByAgent(agentID primitive.ObjectID)
 	return int(count), nil
 }
 
+func (r *ticketRepository) CountActiveTicketsByAgents(agentIDs []primitive.ObjectID) (map[primitive.ObjectID]int, error) {
+	counts := make(map[primitive.ObjectID]int, len(agentIDs))
+	if len(agentIDs) == 0 {
+		return counts, nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), listTimeout)
+	defer cancel()
+
+	pipeline := mongo.Pipeline{
+		{{Key: "$match", Value: bson.M{
+			"assigned_to": bson.M{"$in": agentIDs},
+			"state_id":    bson.M{"$nin": []primitive.ObjectID{resolvedStateID, closedStateID}},
+		}}},
+		{{Key: "$group", Value: bson.M{
+			"_id":   "$assigned_to",
+			"count": bson.M{"$sum": 1},
+		}}},
+	}
+
+	cursor, err := r.ticketsCol.Aggregate(ctx, pipeline)
+	if err != nil {
+		return nil, err
+	}
+	defer cursor.Close(ctx)
+
+	var results []struct {
+		AgentID primitive.ObjectID `bson:"_id"`
+		Count   int                `bson:"count"`
+	}
+	if err := cursor.All(ctx, &results); err != nil {
+		return nil, err
+	}
+
+	for _, res := range results {
+		counts[res.AgentID] = res.Count
+	}
+	return counts, nil
+}

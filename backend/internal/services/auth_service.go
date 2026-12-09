@@ -5,8 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
+	"net/http"
+	"net/url"
 	"strings"
+	"time"
 
 	"github.com/Historia-Clinica-La-Rioja/hsi-helpdesk/internal/models"
 	"github.com/Historia-Clinica-La-Rioja/hsi-helpdesk/internal/repositories"
@@ -14,98 +18,96 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
+const (
+	defaultHSIAPIURL  = "https://hsi-dev.nubecenter.com.ar/api"
+	hsiRequestTimeout = 4 * time.Second
+)
+
+var ErrUserNotRegistered = errors.New("usuario_no_registrado")
+
 type AuthService interface {
 	AuthenticateUser(username, role, dni, password string) (*models.User, string, error)
 	AuthenticateSSO(hsiToken string, role string) (*models.User, string, error)
+	RegisterAndLoginSSO(username, dni, base64Payload string) (*models.User, string, error)
 }
 
 type authService struct {
-	userRepo  repositories.UserRepository
-	hsiApiUrl string
+	userRepo   repositories.UserRepository
+	hsiApiUrl  string
+	httpClient *http.Client
+}
+
+type hsiPublicUserResponse struct {
+	FirstName            string `json:"firstName"`
+	LastName             string `json:"lastName"`
+	IdentificationType   string `json:"identificationType"`
+	IdentificationNumber string `json:"identificationNumber"`
+	UserID               int    `json:"userId"`
+	Username             string `json:"username"`
+	FullName             string `json:"fullName"`
+}
+
+type hsiPayloadData struct {
+	ID        int    `json:"id"`
+	Username  string `json:"username"`
+	Email     string `json:"email"`
+	Token     string `json:"token"`
+	PersonDto struct {
+		FirstName            string `json:"firstName"`
+		LastName             string `json:"lastName"`
+		IdentificationNumber string `json:"identificationNumber"`
+	} `json:"personDto"`
+}
+
+type hsiIdentity struct {
+	HSIID     int
+	Username  string
+	Email     string
+	FirstName string
+	LastName  string
+	DNI       string
 }
 
 func NewAuthService(repo repositories.UserRepository, hsiApiUrl string) AuthService {
+	cleanURL := strings.TrimRight(hsiApiUrl, "/")
+	if cleanURL == "" {
+		cleanURL = defaultHSIAPIURL
+	}
 	return &authService{
-		userRepo:  repo,
-		hsiApiUrl: hsiApiUrl,
+		userRepo:   repo,
+		hsiApiUrl:  cleanURL,
+		httpClient: &http.Client{Timeout: hsiRequestTimeout},
 	}
 }
 
 func (s *authService) AuthenticateSSO(base64Payload string, role string) (*models.User, string, error) {
-	decodedBytes, err := base64.StdEncoding.DecodeString(base64Payload)
+	identity, err := s.resolveHSIIdentity(base64Payload)
 	if err != nil {
-		log.Printf("❌ Error al decodificar Base64: %v", err)
-		return nil, "", errors.New("datos de identidad inválidos")
+		return nil, "", err
 	}
 
-	// 2. Parsear el JSON de HSI directamente en memoria
-	var hsiData struct {
-		ID       int    `json:"id"`
-		Username string `json:"username"`
-		Email    string `json:"email"`
-		PersonDto struct {
-			FirstName            string `json:"firstName"`
-			LastName             string `json:"lastName"`
-			IdentificationNumber string `json:"identificationNumber"`
-		} `json:"personDto"`
-	}
-
-	if err := json.Unmarshal(decodedBytes, &hsiData); err != nil {
-		log.Printf("❌ Error al parsear JSON del perfil: %v", err)
-		return nil, "", errors.New("formato de perfil incorrecto")
-	}
-
-	log.Printf("✅ ¡Identidad delegada recibida! Usuario: %s %s (DNI: %s)", hsiData.PersonDto.FirstName, hsiData.PersonDto.LastName, hsiData.PersonDto.IdentificationNumber)
-
-	searchIdentifier := hsiData.Email
-	if searchIdentifier == "" {
-		searchIdentifier = hsiData.Username
-	}
+	log.Printf("Identidad SSO procesada -> ID HSI: %d, Username: %s, Email: %s", identity.HSIID, identity.Username, identity.Email)
 
 	var user *models.User
 	var dbErr error
-
-	if searchIdentifier != "" {
-		user, dbErr = s.userRepo.FindByUsername(searchIdentifier)
+	if identity.HSIID > 0 {
+		user, dbErr = s.userRepo.FindByHSIID(identity.HSIID)
 	}
 
 	if dbErr != nil || user == nil {
-		log.Printf("El usuario no existe en la BD de tickets. Auto-aprovisionando...")
+		searchIdentifier := identity.identifier()
+		log.Printf("Usuario HSI ID %d no existe en Mongo. Requiere registro (identificador: %s)", identity.HSIID, searchIdentifier)
 
-		firstName := hsiData.PersonDto.FirstName
-		lastName := hsiData.PersonDto.LastName
-		if firstName == "" && lastName == "" {
-			firstName = "Usuario"
-			lastName = "HSI"
-		}
-
-		if searchIdentifier == "" {
-			searchIdentifier = fmt.Sprintf("hsi_user_%d@hsi.local", hsiData.ID)
-		}
-
-		newUser := models.User{
+		tempUser := &models.User{
 			Username:  searchIdentifier,
-			Role:      models.RoleUser,
-			IsActive:  true,
-			FirstName: firstName,
-			LastName:  lastName,
-			DNI:       hsiData.PersonDto.IdentificationNumber,
+			FirstName: identity.FirstName,
+			LastName:  identity.LastName,
+			DNI:       identity.DNI,
 		}
-
-		createdUser, createErr := s.userRepo.Create(&newUser)
-		if createErr != nil {
-			return nil, "", errors.New("no se pudo registrar el usuario")
-		}
-		user = createdUser
+		return tempUser, "", ErrUserNotRegistered
 	}
 
-	userRole := models.RoleUser
-	if user.Role == models.RoleAgent || user.Role == models.RoleOwner {
-		userRole = models.RoleUser
-	} else if user.Role != "" {
-		userRole = user.Role
-	}
-
+	userRole := resolveSSORole(user.Role)
 	token, jwtErr := jwt.GenerateToken(user.ID.Hex(), userRole)
 	if jwtErr != nil {
 		return nil, "", errors.New("error al generar el token interno")
@@ -114,9 +116,43 @@ func (s *authService) AuthenticateSSO(base64Payload string, role string) (*model
 	return user, token, nil
 }
 
+func (s *authService) RegisterAndLoginSSO(username, dni, base64Payload string) (*models.User, string, error) {
+	log.Printf("Iniciando registro de usuario SSO faltante (Username: %s, DNI: %s)", username, dni)
+
+	identity, err := s.resolveHSIIdentity(base64Payload)
+	if err != nil {
+		log.Printf("Advertencia: no se pudo extraer perfil completo del payload SSO: %v", err)
+		identity = &hsiIdentity{}
+	}
+
+	newUser := models.User{
+		HSIID:     identity.HSIID,
+		Username:  username,
+		Role:      models.RoleUser,
+		IsActive:  true,
+		FirstName: identity.FirstName,
+		LastName:  identity.LastName,
+		DNI:       dni,
+	}
+
+	createdUser, createErr := s.userRepo.Create(&newUser)
+	if createErr != nil {
+		log.Printf("Error al registrar nuevo usuario SSO en BD: %v", createErr)
+		return nil, "", errors.New("no se pudo registrar el usuario en el sistema de tickets")
+	}
+
+	token, jwtErr := jwt.GenerateToken(createdUser.ID.Hex(), createdUser.Role)
+	if jwtErr != nil {
+		log.Printf("Error al generar token interno para nuevo usuario SSO: %v", jwtErr)
+		return nil, "", errors.New("error al generar el token de inicio de sesión")
+	}
+
+	return createdUser, token, nil
+}
+
 func (s *authService) AuthenticateUser(username, role, dni, password string) (*models.User, string, error) {
-	switch role {
-	case "user", "USER":
+	switch strings.ToLower(role) {
+	case "user":
 		if dni == "" {
 			return nil, "", errors.New("el DNI es obligatorio para acceder como usuario")
 		}
@@ -127,7 +163,7 @@ func (s *authService) AuthenticateUser(username, role, dni, password string) (*m
 
 		userRole := user.Role
 		if userRole == "" {
-			userRole = "user"
+			userRole = models.RoleUser
 		}
 		token, err := jwt.GenerateToken(user.ID.Hex(), userRole)
 		if err != nil {
@@ -135,41 +171,17 @@ func (s *authService) AuthenticateUser(username, role, dni, password string) (*m
 		}
 		return user, token, nil
 
-	case "agent", "AGENT":
+	case "agent":
 		if password == "" {
 			return nil, "", errors.New("la contraseña es obligatoria para acceder como agente")
 		}
 		user, err := s.userRepo.FindByUsername(username)
-		if err != nil {
-			return nil, "", errors.New("credenciales inválidas")
-		}
-		if user.Password == nil {
+		if err != nil || user.Password == nil {
 			return nil, "", errors.New("credenciales inválidas")
 		}
 
-		storedPassword := *user.Password
-		isHash := strings.HasPrefix(storedPassword, "$2a$") || strings.HasPrefix(storedPassword, "$2b$") || strings.HasPrefix(storedPassword, "$2y$")
-
-		if isHash {
-			err = bcrypt.CompareHashAndPassword([]byte(storedPassword), []byte(password))
-			if err != nil {
-				return nil, "", errors.New("credenciales inválidas")
-			}
-		} else {
-			if storedPassword != password {
-				return nil, "", errors.New("credenciales inválidas")
-			}
-
-			// Plaintext password matches, generate hash and update database
-			newHash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
-			if err != nil {
-				return nil, "", fmt.Errorf("failed to hash password: %w", err)
-			}
-
-			err = s.userRepo.UpdatePassword(user.ID, string(newHash))
-			if err != nil {
-				return nil, "", fmt.Errorf("failed to update password in DB: %w", err)
-			}
+		if err := s.verifyAndMigratePassword(user, password); err != nil {
+			return nil, "", err
 		}
 
 		token, err := jwt.GenerateToken(user.ID.Hex(), user.Role)
@@ -181,4 +193,140 @@ func (s *authService) AuthenticateUser(username, role, dni, password string) (*m
 	default:
 		return nil, "", errors.New("rol no válido")
 	}
+}
+
+// --- Helpers internos ---
+
+func (s *authService) resolveHSIIdentity(payload string) (*hsiIdentity, error) {
+	if pubUser, err := s.fetchPublicUserFromHSI(payload); err == nil && pubUser != nil {
+		return &hsiIdentity{
+			HSIID:     pubUser.UserID,
+			Username:  pubUser.Username,
+			FirstName: pubUser.FirstName,
+			LastName:  pubUser.LastName,
+			DNI:       pubUser.IdentificationNumber,
+		}, nil
+	}
+
+	decodedBytes, err := base64.StdEncoding.DecodeString(payload)
+	if err != nil {
+		log.Printf("Error al decodificar Base64 y falló /auth/public-user: %v", err)
+		return nil, errors.New("datos de identidad inválidos")
+	}
+
+	var hsiData hsiPayloadData
+	if err := json.Unmarshal(decodedBytes, &hsiData); err != nil {
+		log.Printf("Error al parsear JSON del perfil SSO: %v", err)
+		return nil, errors.New("formato de perfil incorrecto")
+	}
+
+	identity := &hsiIdentity{
+		HSIID:     hsiData.ID,
+		Username:  hsiData.Username,
+		Email:     hsiData.Email,
+		FirstName: hsiData.PersonDto.FirstName,
+		LastName:  hsiData.PersonDto.LastName,
+		DNI:       hsiData.PersonDto.IdentificationNumber,
+	}
+
+	if identity.Username == "" && hsiData.Token != "" {
+		if pubFromInner, errInner := s.fetchPublicUserFromHSI(hsiData.Token); errInner == nil && pubFromInner != nil {
+			identity.Username = pubFromInner.Username
+			if identity.HSIID == 0 {
+				identity.HSIID = pubFromInner.UserID
+			}
+			if identity.DNI == "" {
+				identity.DNI = pubFromInner.IdentificationNumber
+			}
+		}
+	}
+
+	return identity, nil
+}
+
+func (s *authService) fetchPublicUserFromHSI(tokenParam string) (*hsiPublicUserResponse, error) {
+	baseURLs := []string{s.hsiApiUrl}
+	if s.hsiApiUrl != defaultHSIAPIURL {
+		baseURLs = append(baseURLs, defaultHSIAPIURL)
+	}
+
+	for _, base := range baseURLs {
+		if base == "" {
+			continue
+		}
+
+		endpoint := fmt.Sprintf("%s/auth/public-user?token=%s", strings.TrimRight(base, "/"), url.QueryEscape(tokenParam))
+		req, err := http.NewRequest(http.MethodGet, endpoint, nil)
+		if err != nil {
+			continue
+		}
+		req.Header.Set("Accept", "application/json")
+		req.Header.Set("token", tokenParam)
+
+		resp, err := s.httpClient.Do(req)
+		if err != nil {
+			log.Printf("Error de red consultando %s/auth/public-user: %v", base, err)
+			continue
+		}
+
+		bodyBytes, readErr := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if readErr != nil {
+			continue
+		}
+
+		log.Printf("Respuesta de %s/auth/public-user -> Status: %d", base, resp.StatusCode)
+
+		if resp.StatusCode == http.StatusOK {
+			var pubUser hsiPublicUserResponse
+			if err := json.Unmarshal(bodyBytes, &pubUser); err == nil && pubUser.Username != "" {
+				log.Printf("Usuario obtenido desde /auth/public-user: %s (ID: %d)", pubUser.Username, pubUser.UserID)
+				return &pubUser, nil
+			}
+		}
+	}
+
+	return nil, errors.New("no se pudo obtener el usuario desde /auth/public-user")
+}
+
+func (s *authService) verifyAndMigratePassword(user *models.User, plainPassword string) error {
+	stored := *user.Password
+	isBcrypt := strings.HasPrefix(stored, "$2a$") || strings.HasPrefix(stored, "$2b$") || strings.HasPrefix(stored, "$2y$")
+
+	if isBcrypt {
+		if err := bcrypt.CompareHashAndPassword([]byte(stored), []byte(plainPassword)); err != nil {
+			return errors.New("credenciales inválidas")
+		}
+		return nil
+	}
+
+	if stored != plainPassword {
+		return errors.New("credenciales inválidas")
+	}
+
+	newHash, err := bcrypt.GenerateFromPassword([]byte(plainPassword), bcrypt.DefaultCost)
+	if err != nil {
+		return fmt.Errorf("failed to hash password: %w", err)
+	}
+	if err := s.userRepo.UpdatePassword(user.ID, string(newHash)); err != nil {
+		return fmt.Errorf("failed to update password in DB: %w", err)
+	}
+	return nil
+}
+
+func (id *hsiIdentity) identifier() string {
+	if id.Username != "" {
+		return id.Username
+	}
+	if id.Email != "" {
+		return id.Email
+	}
+	return fmt.Sprintf("hsi_user_%d@hsi.local", id.HSIID)
+}
+
+func resolveSSORole(dbRole string) string {
+	if dbRole == models.RoleAgent || dbRole == models.RoleOwner || dbRole == "" {
+		return models.RoleUser
+	}
+	return dbRole
 }
