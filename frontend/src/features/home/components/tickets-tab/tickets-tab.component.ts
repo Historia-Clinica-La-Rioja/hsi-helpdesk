@@ -716,7 +716,7 @@ const PRIORITY_WEIGHTS: Record<string, number> = {
                               (click)="openResolveConfirmation(ticket.id)"
                               [title]="getResolveButtonTooltip(ticket)"
                             >
-                              <span class="material-icons" style="font-size: 16px; vertical-align: middle;">
+                              <span class="material-icons icon-md">
                                 {{ getCloseCooldownSeconds(ticket) > 0 ? 'hourglass_top' : 'task_alt' }}
                               </span>
                               @if (ticket.close_requested) {
@@ -738,14 +738,14 @@ const PRIORITY_WEIGHTS: Record<string, number> = {
                         <div class="separator-v"></div>
 
                         <div class="status-buttons-group">
-                          <button 
-                            type="button" 
+                          <button
+                            type="button"
                             class="transfer-action-btn"
                             [disabled]="ticket.status === 'resuelto'"
                             [title]="ticket.status === 'resuelto' ? 'No se puede transferir un ticket resuelto hasta que sea reabierto' : 'Transferir Ticket'"
                             (click)="openTransferModal(ticket)"
                           >
-                            <span class="material-icons" style="font-size: 16px; vertical-align: middle;">swap_horiz</span>
+                            <span class="material-icons icon-md">swap_horiz</span>
                             Transferir Ticket
                           </button>
                         </div>
@@ -855,7 +855,7 @@ const PRIORITY_WEIGHTS: Record<string, number> = {
                     <textarea
                       [(ngModel)]="newCommentText"
                       name="newCommentText"
-                      [placeholder]="ticket.status === 'resuelto' ? 'Escribí un comentario para reabrir este ticket...' : (currentUserRole() === 'user' ? 'Escribí un comentario o respuesta para el equipo de soporte...' : 'Escribí una respuesta o comentario para el usuario...')"
+                      [placeholder]="ticket.status === 'resuelto' ? 'Escribí un comentario para reabrir este ticket...' : (isUserRole() ? 'Escribí un comentario o respuesta para el equipo de soporte...' : 'Escribí una respuesta o comentario para el usuario...')"
                       required
                     ></textarea>
                     <div class="comment-actions-row">
@@ -895,148 +895,22 @@ const PRIORITY_WEIGHTS: Record<string, number> = {
 
       <!-- Extracted Standalone Modals -->
       @if (showTransferModal()) {
-        <div class="transfer-modal-overlay">
-          <div class="transfer-modal-container">
-            <div class="transfer-modal-header">
-              <h3>Transferir ticket</h3>
-              <button type="button" class="close-modal-btn" (click)="closeTransferModal()">
-                <span class="material-icons">close</span>
-              </button>
-            </div>
-            
-            <p class="transfer-modal-subtitle">Seleccioná el agente destino y el motivo</p>
-            
-            <!-- Search bar -->
-            <div class="transfer-search-container">
-              <span class="material-icons search-icon">search</span>
-              <input 
-                type="text" 
-                placeholder="Buscar agente o especialización..." 
-                [ngModel]="transferSearchQuery()"
-                (ngModelChange)="transferSearchQuery.set($event)"
-              />
-            </div>
-            
-            <!-- Tags (Specializations) -->
-            <div class="transfer-tags-container">
-              <button 
-                type="button" 
-                class="tag-chip-btn" 
-                [class.active]="selectedSpecializationFilter() === 'Todos'"
-                (click)="selectedSpecializationFilter.set('Todos')"
-              >
-                Todos
-              </button>
-              @for (spec of availableSpecializations(); track spec) {
-                <button 
-                  type="button" 
-                  class="tag-chip-btn" 
-                  [class.active]="selectedSpecializationFilter() === spec"
-                  (click)="selectedSpecializationFilter.set(spec)"
-                >
-                  {{ spec }}
-                </button>
-              }
-            </div>
-            
-            <!-- Online / Offline status toggle -->
-            <div class="status-filters-container">
-              <button 
-                type="button" 
-                class="status-filter-btn" 
-                [class.active]="onlineStatusFilter() === 'online'"
-                (click)="onlineStatusFilter.set('online')"
-              >
-                <span class="status-dot green"></span>
-                En línea
-              </button>
-              <button 
-                type="button" 
-                class="status-filter-btn" 
-                [class.active]="onlineStatusFilter() === 'offline'"
-                (click)="onlineStatusFilter.set('offline')"
-              >
-                <span class="status-dot gray"></span>
-                Fuera de línea
-              </button>
-            </div>
-            
-            <!-- Agents List -->
-            <div class="transfer-agents-list">
-              @for (agent of filteredAgentsForTransfer(); track agent.id) {
-                <div 
-                  class="agent-transfer-row"
-                  [class.selected]="selectedTransferAgentId() === agent.id"
-                  [class.disabled]="!agent.is_active"
-                  (click)="selectAgentForTransfer(agent)"
-                >
-                  <div class="agent-avatar-circle">
-                    {{ getAgentInitials(agent) }}
-                    <span class="avatar-status-dot" [class.online]="agent.is_active"></span>
-                  </div>
-                  
-                  <div class="agent-info-col">
-                    <span class="agent-name-text">{{ agent.first_name }} {{ agent.last_name }}</span>
-                    <span class="agent-spec-text">{{ agent.specialization }}</span>
-                  </div>
-                  
-                  <div class="agent-chats-col">
-                    @if (agent.is_active) {
-                      <div class="active-chats-badge">
-                        <span class="material-icons chat-icon">chat_bubble_outline</span>
-                        <span>{{ agent.active_chats }} {{ agent.active_chats === 1 ? 'chat' : 'chats' }}</span>
-                      </div>
-                    } @else {
-                      <span class="no-available-text">No disponible</span>
-                    }
-                  </div>
-                </div>
-              } @empty {
-                <div class="empty-agents-message">
-                  No se encontraron agentes que coincidan con los filtros.
-                </div>
-              }
-            </div>
-            
-            <!-- Reason Textarea -->
-            <div class="transfer-reason-container">
-              <label class="reason-label">Motivo de la transferencia (Obligatorio)</label>
-              <textarea 
-                placeholder="Escribe el motivo detallado de la transferencia aquí..."
-                [ngModel]="transferReason()"
-                (ngModelChange)="transferReason.set($event)"
-                rows="3"
-                required
-              ></textarea>
-            </div>
-            
-            <!-- Modal Actions -->
-            <div class="transfer-modal-actions">
-              <span class="selected-agent-indicator">
-                @if (selectedTransferAgentId()) {
-                  Transferir a: <strong>{{ getSelectedAgentName() }}</strong>
-                } @else {
-                  Selecciona un agente disponible
-                }
-              </span>
-              
-              <div class="modal-buttons-group">
-                <button type="button" class="cancel-modal-btn" (click)="closeTransferModal()">
-                  Cancelar
-                </button>
-                <button 
-                  type="button" 
-                  class="confirm-transfer-btn" 
-                  [disabled]="isTransferDisabled()"
-                  (click)="confirmTransfer()"
-                >
-                  <span class="material-icons">trending_flat</span>
-                  {{ isTransferring() ? 'Transfiriendo...' : 'Transferir' }}
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
+        <app-transfer-ticket-modal
+          [agents]="agentsList()"
+          [systemTags]="systemTags()"
+          [currentUserId]="currentUserId()"
+          [assignedAgentId]="ticketToTransfer()?.assigned_to || ''"
+          [isTransferring]="isTransferring()"
+          (close)="closeTransferModal()"
+          (confirm)="onConfirmTransfer($event)"
+        ></app-transfer-ticket-modal>
+      }
+
+      @if (showKbPopup()) {
+        <app-kb-shortcut-modal
+          (close)="showKbPopup.set(false)"
+          (insert)="insertKbAnswer($event)"
+        ></app-kb-shortcut-modal>
       }
 
       <!-- Resolve Confirmation Modal -->
@@ -1793,20 +1667,12 @@ const PRIORITY_WEIGHTS: Record<string, number> = {
       background-position: right 10px center;
       background-size: 12px;
     }
-    .priority-select-agent:hover:not(:disabled) {
-      box-shadow: 0 4px 8px rgba(0, 0, 0, 0.08);
-      transform: translateY(-1px);
-    }
-    .priority-select-agent:disabled {
-      opacity: 0.6;
-      cursor: not-allowed;
-      box-shadow: none;
-      transform: none;
-    }
-    .priority-select-agent.baja { 
-      background-color: #EDF8F6; 
-      color: #2E9E7A; 
-      border-color: #2E9E7A80; 
+    .priority-select-agent:hover:not(:disabled) { box-shadow: 0 4px 8px rgba(0, 0, 0, 0.08); transform: translateY(-1px); }
+    .priority-select-agent:disabled { opacity: 0.7; cursor: not-allowed; }
+    .priority-select-agent.baja {
+      background-color: #EDF8F6;
+      color: #2E9E7A;
+      border-color: #2E9E7A80;
       background-image: url("data:image/svg+xml;charset=UTF-8,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%232E9E7A' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3e%3cpolyline points='6 9 12 15 18 9'%3e%3c/polyline%3e%3c/svg%3e");
     }
     .priority-select-agent.media {
@@ -2061,7 +1927,8 @@ const PRIORITY_WEIGHTS: Record<string, number> = {
       gap: 6px;
       transition: background-color 0.2s, transform 0.1s;
     }
-    .transfer-action-btn:hover { background-color: #0277BD; }
+    .transfer-action-btn:hover:not(:disabled) { background-color: #0277BD; }
+    .transfer-action-btn:disabled { opacity: 0.55; cursor: not-allowed; }
 
     /* Agent Stats & Tabs */
     .agent-stats-row {
@@ -2262,29 +2129,27 @@ const PRIORITY_WEIGHTS: Record<string, number> = {
       font-weight: 500;
       display: flex;
       align-items: center;
-      gap: 6px;
-      transition: background-color 0.2s, transform 0.1s;
-      outline: none;
+      gap: 8px;
+      width: 100%;
+      max-width: 90%;
+      box-sizing: border-box;
     }
-    .resolve-action-btn:hover:not(:disabled) {
-      background-color: #2E7D32;
+    .comment-time-system { font-size: 10px; color: #1565C0; margin-left: auto; flex-shrink: 0; }
+
+    .status-badge.unread-response-badge {
+      background-color: rgba(64, 141, 243, 0.15) !important;
+      color: var(--bot-blue) !important;
+      border: 1.5px solid rgba(64, 141, 243, 0.3) !important;
+      justify-content: center;
+      padding: 0 !important;
+      width: 22px;
+      height: 22px;
+      border-radius: 50% !important;
+      animation: heartbeat 1.5s infinite ease-in-out;
     }
-    .resolve-action-btn:active:not(:disabled) {
-      transform: scale(0.97);
-    }
-    .resolve-action-btn:disabled {
-      opacity: 0.55;
-      cursor: not-allowed;
-      background-color: #90A4AE;
-    }
-    .ticket-resolved-badge-large {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      color: var(--color-success);
-      font-family: var(--font-heading);
-      font-size: 14px;
-      font-weight: 600;
+    @keyframes heartbeat {
+      0%, 28%, 70% { transform: scale(1); }
+      14%, 42% { transform: scale(1.2); }
     }
 
     /* Confirm & Success Modals */
@@ -2398,1407 +2263,22 @@ const PRIORITY_WEIGHTS: Record<string, number> = {
       display: flex;
       align-items: center;
       border-radius: 50%;
-      border: 2px solid #ffffff;
-      position: absolute;
-      bottom: 0px;
-      right: 0px;
-      background-color: #a0aec0;
-    }
-    
-    .avatar-status-dot.online {
-      background-color: #48bb78;
-    }
-    
-    .agent-info-col {
-      display: flex;
-      flex-direction: column;
-      flex: 1;
-      text-align: left;
-    }
-    
-    .agent-name-text {
-      font-size: 15px;
-      font-weight: 600;
-      color: #2d3748;
-    }
-    
-    .agent-spec-text {
-      font-size: 13px;
-      color: #718096;
-      margin-top: 2px;
-    }
-    
-    .agent-chats-col {
-      display: flex;
-      align-items: center;
-    }
-    
-    .active-chats-badge {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      color: #718096;
-      font-size: 14px;
-    }
-    
-    .active-chats-badge .chat-icon {
-      font-size: 18px;
-    }
-    
-    .no-available-text {
-      color: #a0aec0;
-      font-size: 14px;
-      font-style: italic;
-    }
-    
-    .empty-agents-message {
-      padding: 30px;
-      text-align: center;
-      color: #718096;
-      font-size: 15px;
-    }
-    
-    .transfer-reason-container {
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-      margin-bottom: 24px;
-      text-align: left;
-    }
-    
-    .reason-label {
-      font-size: 14px;
-      font-weight: 600;
-      color: #4a5568;
-    }
-    
-    .transfer-reason-container textarea {
-      padding: 10px 12px;
-      border: 1px solid #e2e8f0;
-      border-radius: 12px;
-      font-family: inherit;
-      font-size: 14px;
-      outline: none;
-      resize: none;
-      height: 65px;
-      box-sizing: border-box;
-      transition: border-color 0.2s;
-    }
-    
-    .transfer-reason-container textarea:focus {
-      border-color: #3182ce;
-    }
-    
-    .transfer-modal-actions {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      margin-top: 15px;
-      padding-top: 15px;
-      border-top: 1px solid #edf2f7;
-    }
-    
-    .selected-agent-indicator {
-      font-size: 14px;
-      color: #718096;
-    }
-    
-    .modal-buttons-group {
-      display: flex;
-      gap: 12px;
-    }
-    
-    .cancel-modal-btn {
-      background-color: #ffffff;
-      border: 1px solid #e2e8f0;
-      border-radius: 12px;
-      padding: 10px 20px;
-      font-size: 14px;
-      font-weight: 600;
-      color: #4a5568;
-      cursor: pointer;
-      transition: background-color 0.2s;
-    }
-    
-    .cancel-modal-btn:hover {
-      background-color: #f7fafc;
-    }
-    
-    .confirm-transfer-btn {
-      background-color: #3182ce;
-      border: none;
-      border-radius: 12px;
-      padding: 10px 20px;
-      font-size: 14px;
-      font-weight: 600;
-      color: #ffffff;
-      cursor: pointer;
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      transition: background-color 0.2s;
-    }
-    
-    .confirm-transfer-btn:hover {
-      background-color: #2b6cb0;
-    }
-    
-    .confirm-transfer-btn:disabled {
-      background-color: #cbd5e0;
-      cursor: not-allowed;
-    }
-    
-    .transfer-modal-btn {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      background-color: #ffffff;
-      border: 1px solid #e2e8f0;
-      border-radius: 8px;
-      padding: 8px 14px;
-      font-size: 14px;
-      font-weight: 500;
-      color: #4a5568;
-      cursor: pointer;
-      transition: background-color 0.2s;
-    }
-
-    .transfer-action-btn {
-      background-color: #0288D1;
-      color: white;
-      border: none;
-      border-radius: 8px;
-      padding: 8px 16px;
-      font-family: var(--font-heading);
-      font-size: 13px;
-      font-weight: 600;
-      cursor: pointer;
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      transition: background-color 0.2s, transform 0.1s;
-      outline: none;
-    }
-    .transfer-action-btn:hover:not(:disabled) {
-      background-color: #0277BD;
-    }
-    .transfer-action-btn:active:not(:disabled) {
-      transform: scale(0.97);
-    }
-    .transfer-action-btn:disabled {
-      opacity: 0.55;
-      cursor: not-allowed;
-      background-color: #90A4AE;
-    }
-    
-    .transfer-modal-btn:hover {
-      background-color: #f7fafc;
-      border-color: #cbd5e0;
-    }
-    
-    .transfer-modal-btn .material-icons {
-      font-size: 18px;
-    }
-
-    /* Popups and distinct alerts styles */
-    .success-overlay {
-      position: fixed;
-      top: 0;
-      left: 0;
-      width: 100vw;
-      height: 100vh;
-      background-color: rgba(51, 49, 67, 0.6);
-      backdrop-filter: blur(4px);
-      z-index: 9999;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      animation: fadeIn 0.25s ease-out;
-    }
-
-    .success-dialog {
-      background-color: var(--color-bg-primary, #fff);
-      padding: 32px;
-      border-radius: 16px;
-      width: 90%;
-      max-width: 450px;
-      text-align: center;
-      box-shadow: 0 10px 25px rgba(0,0,0,0.2);
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      gap: 16px;
-      animation: scaleIn 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
-    }
-
-    .success-icon {
-      font-size: 54px;
-      color: var(--color-success, #2E9E7A);
-    }
-
-    .success-dialog h4 {
-      margin: 0;
-      font-family: var(--font-heading);
-      font-size: 20px;
-      font-weight: 700;
-      color: var(--color-text-primary);
-    }
-
-    .clarification-text {
-      margin: 0;
-      font-family: var(--font-body);
-      font-size: 14px;
-      line-height: 1.6;
-      color: var(--color-text-secondary);
-    }
-
-    .success-actions {
-      margin-top: 8px;
-      width: 100%;
-    }
-
-    .success-actions .accept-btn {
-      width: 100%;
-      height: 44px;
-      background-color: var(--color-accent-teal);
-      color: white;
-      border: none;
-      border-radius: var(--radius-button, 8px);
-      font-family: var(--font-heading);
-      font-weight: 600;
-      font-size: 15px;
-      cursor: pointer;
-      transition: background-color 0.2s ease;
-    }
-
-    .success-actions .accept-btn:hover {
-      background-color: var(--color-accent-teal-hover);
-    }
-
-    /* System notifications in message history thread */
-    .system-comment-notice {
-      align-self: center;
-      background-color: #E3F2FD;
-      border: 1px solid #BBDEFB;
-      border-radius: 8px;
-      padding: 10px 16px;
-      color: #0D47A1;
-      font-family: var(--font-body);
-      font-size: 13px;
-      font-weight: 500;
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      width: 100%;
-      max-width: 90%;
-      box-shadow: 0 2px 4px rgba(0,0,0,0.02);
-      box-sizing: border-box;
-    }
-
-    .comment-time-system {
-      font-size: 10px;
-      color: #1565C0;
       margin-left: auto;
-      flex-shrink: 0;
-    }
-
-    @keyframes fadeIn {
-      from { opacity: 0; }
-      to { opacity: 1; }
-    }
-
-    @keyframes scaleIn {
-      from { transform: scale(0.9); opacity: 0; }
-      to { transform: scale(1); opacity: 1; }
-    }
-
-    .status-badge.unread-response-badge {
-      background-color: rgba(64, 141, 243, 0.15) !important;
-      color: var(--bot-blue) !important;
-      border: 1.5px solid rgba(64, 141, 243, 0.3) !important;
-      font-weight: 700;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      padding: 0 !important;
-      width: 22px;
-      height: 22px;
-      border-radius: 50% !important;
-      animation: heartbeat 1.5s infinite ease-in-out;
-    }
-
-    @keyframes heartbeat {
-      0% {
-        transform: scale(1);
-      }
-      14% {
-        transform: scale(1.2);
-      }
-      28% {
-        transform: scale(1);
-      }
-      42% {
-        transform: scale(1.2);
-      }
-      70% {
-        transform: scale(1);
-      }
-    }
-
-    .toast-notification {
-      position: fixed;
-      bottom: 24px;
-      right: 24px;
-      background-color: var(--color-bg-primary);
-      border: 1px solid var(--color-border);
-      border-left: 4px solid var(--bot-blue);
-      border-radius: 12px;
-      padding: 16px;
-      box-shadow: var(--shadow-bot-chat);
-      z-index: 10000;
-      display: flex;
-      align-items: center;
-      gap: 12px;
-      cursor: pointer;
-      animation: slideInRight 0.35s cubic-bezier(0.16, 1, 0.3, 1);
-      max-width: 380px;
-      transition: all 0.2s ease;
-    }
-
-    .toast-notification.chatbot-open {
-      bottom: 600px;
-    }
-
-    .toast-notification:hover {
-      transform: translateY(-2px);
-      box-shadow: 0 20px 40px rgba(51, 49, 67, 0.25);
-    }
-
-    .toast-icon {
-      color: var(--bot-blue);
-      font-size: 24px;
-      background-color: rgba(64, 141, 243, 0.1);
-      padding: 8px;
-      border-radius: 50%;
-    }
-
-    .toast-content {
-      display: flex;
-      flex-direction: column;
-      gap: 4px;
-      padding-right: 8px;
-    }
-
-    .toast-title {
-      font-family: var(--font-heading);
-      font-weight: 700;
-      font-size: 13px;
-      color: var(--color-text-primary);
-    }
-
-    .toast-text {
-      font-family: var(--font-body);
-      font-size: 12px;
-      color: var(--color-text-muted);
-      line-height: 1.4;
-    }
-
-    .toast-close {
-      background: none;
-      border: none;
-      cursor: pointer;
-      color: var(--color-text-muted);
-      padding: 4px;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      border-radius: 50%;
-      transition: background-color 0.2s;
-      margin-left: auto;
-      flex-shrink: 0;
-    }
-
-    .toast-close:hover {
-      background-color: var(--color-bg-secondary);
-      color: var(--color-text-primary);
-    }
-
-    @keyframes slideInRight {
-      from {
-        transform: translateX(100%);
-        opacity: 0;
-      }
-      to {
-        transform: translateX(0);
-        opacity: 1;
-      }
-    }
-
-    /* Resolve Confirmation Modal Styles */
-    .confirm-modal-overlay {
-      position: fixed;
-      top: 0;
-      left: 0;
-      width: 100vw;
-      height: 100vh;
-      background-color: rgba(51, 49, 67, 0.4);
-      display: flex;
-      justify-content: center;
-      align-items: center;
-      z-index: 1001;
-      backdrop-filter: blur(4px);
-      animation: modalFadeIn 0.2s ease-out;
-    }
-    
-    @keyframes modalFadeIn {
-      from { opacity: 0; }
-      to { opacity: 1; }
-    }
-    
-    .confirm-modal-container {
-      background-color: #ffffff;
-      width: 380px;
-      max-width: 90%;
-      border-radius: 16px;
-      box-shadow: 0 10px 30px rgba(51, 49, 67, 0.15);
-      padding: 24px;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      gap: 16px;
-      animation: modalScaleIn 0.25s cubic-bezier(0.16, 1, 0.3, 1);
-      border: 1px solid var(--color-border);
-    }
-    
-    @keyframes modalScaleIn {
-      from {
-        opacity: 0;
-        transform: scale(0.95) translateY(10px);
-      }
-      to {
-        opacity: 1;
-        transform: scale(1) translateY(0);
-      }
-    }
-    
-    .confirm-modal-content {
-      text-align: center;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      gap: 12px;
-    }
-    
-    .confirm-modal-icon {
-      font-size: 48px;
-      color: var(--color-success);
-      background-color: rgba(76, 175, 130, 0.1);
-      padding: 12px;
-      border-radius: 50%;
-    }
-    
-    .confirm-modal-content h3 {
-      font-size: 20px;
-      font-weight: 700;
-      color: var(--color-text-primary);
-      margin: 0;
-      font-family: var(--font-heading);
-    }
-    
-    .confirm-modal-content p {
-      font-size: 13.5px;
-      color: var(--color-text-muted);
-      line-height: 1.5;
-      margin: 0;
-      font-family: var(--font-body);
-    }
-    
-    .confirm-modal-actions {
-      display: flex;
-      gap: 12px;
-      width: 100%;
-      margin-top: 8px;
-    }
-    
-    .confirm-modal-actions button {
-      flex: 1;
-      height: 40px;
-      border-radius: 20px;
-      font-weight: 600;
-      font-size: 13.5px;
-      font-family: var(--font-heading);
-      cursor: pointer;
-      transition: all 0.2s ease;
-      border: none;
-      outline: none;
-    }
-    
-    .confirm-modal-actions .cancel-confirm-btn {
-      background-color: var(--color-bg-secondary);
-      border: 1px solid var(--color-border);
-      color: var(--color-text-primary);
-    }
-    
-    .confirm-modal-actions .cancel-confirm-btn:hover {
-      background-color: var(--color-border);
-    }
-    
-    .confirm-modal-actions .accept-confirm-btn {
-      background-color: var(--color-success);
-      color: white;
-      box-shadow: 0 4px 12px rgba(76, 175, 130, 0.25);
-    }
-    
-    .confirm-modal-actions .accept-confirm-btn:hover {
-      background-color: #3e966e;
-      box-shadow: 0 6px 16px rgba(76, 175, 130, 0.35);
-      transform: translateY(-1px);
-    }
-    
-    .confirm-modal-actions .accept-confirm-btn:active {
-      transform: translateY(0);
-    }
-
-    /* KB Shortcut button and action row */
-    .comment-actions-row {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      width: 100%;
-      margin-top: 8px;
-    }
-
-    .kb-shortcut-btn {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      height: 36px;
-      padding: 0 16px;
-      border-radius: 18px;
-      border: 1px solid var(--color-border);
-      background-color: var(--color-bg-primary);
-      color: var(--color-text-muted);
-      cursor: pointer;
-      transition: all 0.2s ease;
-      box-shadow: 0 2px 5px rgba(0,0,0,0.05);
-      font-family: var(--font-heading);
-      font-size: 13px;
-      font-weight: 600;
-    }
-
-    .kb-shortcut-btn:hover {
-      background-color: var(--color-bg-secondary);
-      border-color: var(--color-accent-teal);
-      color: var(--color-accent-teal);
-      transform: translateY(-1px);
-      box-shadow: 0 4px 8px rgba(0,0,0,0.08);
-    }
-
-    .kb-shortcut-btn:active {
-      transform: translateY(0);
-    }
-
-    /* KB Popup Styles */
-    .kb-popup-overlay {
-      position: fixed;
-      top: 0;
-      left: 0;
-      width: 100vw;
-      height: 100vh;
-      background-color: rgba(51, 49, 67, 0.45);
-      backdrop-filter: blur(6px);
-      z-index: 9999;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      animation: modalFadeIn 0.2s ease-out;
-    }
-
-    .kb-popup-container {
-      background-color: var(--color-bg-primary);
-      border-radius: var(--radius-card);
-      width: 850px;
-      max-width: 95%;
-      height: 550px;
-      max-height: 90vh;
-      box-shadow: 0 20px 40px rgba(0, 0, 0, 0.15);
-      border: 1px solid var(--color-border);
-      display: flex;
-      flex-direction: column;
-      overflow: hidden;
-      animation: modalScaleIn 0.3s cubic-bezier(0.16, 1, 0.3, 1);
-    }
-
-    .kb-popup-header {
-      padding: 16px 24px;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      border-bottom: 1px solid var(--color-border);
-    }
-
-    .kb-popup-header h3 {
-      font-family: var(--font-heading);
-      font-size: 16px;
-      font-weight: 700;
-      color: var(--color-text-primary);
-      margin: 0;
-    }
-
-    .kb-popup-body-split {
-      display: grid;
-      grid-template-columns: 350px 1fr;
-      flex: 1;
-      overflow: hidden;
-    }
-
-    .kb-popup-left-panel {
-      border-right: 1px solid var(--color-border);
-      display: flex;
-      flex-direction: column;
-      background-color: var(--color-bg-secondary);
-      overflow: hidden;
-    }
-
-    .kb-popup-search-wrapper {
-      padding: 16px;
-      position: relative;
-      display: flex;
-      align-items: center;
-      background-color: var(--color-bg-primary);
-      border-bottom: 1px solid var(--color-border);
-    }
-
-    .kb-popup-search-wrapper .search-icon {
-      position: absolute;
-      left: 28px;
-      color: var(--color-text-muted);
-      font-size: 18px;
-    }
-
-    .kb-popup-search-wrapper input {
-      width: 100%;
-      height: 38px;
-      padding: 0 12px 0 36px;
-      border: 1.5px solid var(--color-border);
-      border-radius: var(--radius-input);
-      font-family: var(--font-body);
-      font-size: 13px;
-      color: var(--color-text-primary);
-      background-color: var(--color-bg-secondary);
-      outline: none;
-      transition: all 0.2s ease;
-    }
-
-    .kb-popup-search-wrapper input:focus {
-      border-color: var(--color-accent-teal);
-      background-color: var(--color-bg-primary);
-      box-shadow: 0 0 0 3px rgba(119, 194, 216, 0.1);
-    }
-
-    .kb-popup-navigation-content {
-      flex: 1;
-      overflow-y: auto;
-      padding: 16px;
-      display: flex;
-      flex-direction: column;
-      gap: 12px;
-    }
-
-    .kb-popup-right-panel {
-      display: flex;
-      flex-direction: column;
-      background-color: var(--color-bg-primary);
-      overflow: hidden;
-    }
-
-    /* FAQ Preview Card inside popup */
-    .kb-faq-preview-card {
-      padding: 24px;
-      display: flex;
-      flex-direction: column;
-      height: 100%;
-      box-sizing: border-box;
-    }
-
-    .kb-faq-preview-card .preview-header {
-      display: flex;
-      flex-direction: column;
-      gap: 4px;
-      margin-bottom: 12px;
-      text-align: left;
-    }
-
-    .kb-faq-preview-card .preview-header h4 {
-      font-family: var(--font-heading);
-      font-size: 17px;
-      font-weight: 700;
-      color: var(--color-text-primary);
-      margin: 0;
-      line-height: 1.4;
-      text-align: left;
-    }
-
-    .kb-faq-preview-card .preview-category-path {
-      font-family: var(--font-body);
-      font-size: 11px;
-      color: var(--color-text-muted);
-      text-align: left;
-    }
-
-    .kb-faq-preview-card .preview-tags-row {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      flex-wrap: wrap;
-      margin-bottom: 16px;
-    }
-
-    .kb-faq-preview-card .preview-divider {
-      height: 1px;
-      background-color: var(--color-border);
-      margin-bottom: 16px;
-    }
-
-    .kb-faq-preview-card .preview-content-scroll {
-      flex: 1;
-      overflow-y: auto;
-      margin-bottom: 20px;
-      padding-right: 8px;
-    }
-
-    .kb-faq-preview-card .preview-answer-text {
-      font-family: var(--font-body);
-      font-size: 13.5px;
-      line-height: 1.6;
-      color: var(--color-text-primary);
-      white-space: pre-wrap;
-      margin: 0;
-      text-align: left;
-    }
-
-    .kb-faq-preview-card .preview-footer-actions {
-      display: flex;
-      justify-content: flex-end;
-      border-top: 1px solid var(--color-border);
-      padding-top: 16px;
-    }
-
-    .insert-response-btn {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      height: 40px;
-      padding: 0 20px;
-      background-color: var(--color-accent-teal);
-      color: white;
-      border: none;
-      border-radius: 20px;
-      font-family: var(--font-heading);
-      font-size: 13px;
-      font-weight: 600;
-      cursor: pointer;
-      box-shadow: 0 4px 12px rgba(119, 194, 216, 0.25);
-      transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
-    }
-
-    .insert-response-btn:hover {
-      background-color: var(--color-accent-teal-hover);
-      box-shadow: 0 6px 16px rgba(119, 194, 216, 0.35);
-      transform: translateY(-1px);
-    }
-
-    .insert-response-btn:active {
-      transform: translateY(0);
-    }
-
-    .kb-faq-preview-empty {
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      flex: 1;
-      gap: 12px;
-      color: var(--color-text-muted);
-      padding: 40px;
-      text-align: center;
-    }
-
-    .kb-faq-preview-empty .empty-icon {
-      font-size: 44px;
-      color: var(--color-accent-teal);
-      opacity: 0.5;
-    }
-
-    .kb-faq-preview-empty p {
-      font-family: var(--font-body);
-      font-size: 13.5px;
-      font-weight: 500;
-      margin: 0;
-    }
-
-    /* KB tree styles inside popup */
-    .kb-popup-left-panel .category-node {
-      display: flex;
-      flex-direction: column;
-      gap: 2px;
-    }
-
-    .kb-popup-left-panel .category-item-row {
-      display: flex;
-      align-items: center;
-      height: 34px;
-      padding: 0 8px;
-      border-radius: var(--radius-input);
-      cursor: pointer;
-      transition: background-color 0.15s ease;
-      user-select: none;
-    }
-
-    .kb-popup-left-panel .category-item-row:hover {
-      background-color: var(--color-bg-primary);
-    }
-
-    .kb-popup-left-panel .expand-arrow {
-      font-size: 18px;
-      color: var(--color-text-muted);
-      transition: transform 0.2s ease;
-      margin-right: 4px;
-    }
-
-    .kb-popup-left-panel .expand-arrow.rotated {
-      transform: rotate(90deg);
-    }
-
-    .kb-popup-left-panel .folder-icon {
-      font-size: 18px;
-      color: var(--color-accent-teal);
-      margin-right: 8px;
-    }
-
-    .kb-popup-left-panel .category-name-text {
-      font-family: var(--font-body);
-      font-size: 13px;
-      font-weight: 600;
-      color: var(--color-text-primary);
-      flex: 1;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      text-align: left;
-    }
-
-    .kb-popup-left-panel .category-count-badge {
-      font-family: var(--font-heading);
-      font-size: 10px;
-      font-weight: 600;
-      color: var(--color-text-muted);
-      margin-left: 8px;
-    }
-
-    .kb-popup-left-panel .faq-leaf-row {
-      display: flex;
-      align-items: center;
-      height: 32px;
-      padding: 0 10px;
-      border-radius: var(--radius-input);
-      cursor: pointer;
-      transition: all 0.15s ease;
-    }
-
-    .kb-popup-left-panel .faq-leaf-row:hover {
-      background-color: var(--color-bg-primary);
-    }
-
-    .kb-popup-left-panel .faq-leaf-row.active {
-      background-color: rgba(119, 194, 216, 0.12);
-    }
-
-    .kb-popup-left-panel .leaf-doc-icon {
-      font-size: 16px;
-      color: var(--color-text-muted);
-      opacity: 0.6;
-      margin-right: 8px;
-    }
-
-    .kb-popup-left-panel .faq-leaf-row.active .leaf-doc-icon {
-      color: var(--color-accent-teal-hover);
-      opacity: 1;
-    }
-
-    .kb-popup-left-panel .faq-leaf-title {
-      font-family: var(--font-body);
-      font-size: 12.5px;
-      color: var(--color-text-muted);
-      flex: 1;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      text-align: left;
-    }
-
-    .kb-popup-left-panel .faq-leaf-row.active .faq-leaf-title {
-      color: var(--color-text-primary);
-      font-weight: 500;
-    }
-
-    /* Flat Search Results List styling in popup */
-    .kb-popup-left-panel .search-results-header {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      padding-bottom: 8px;
-      border-bottom: 1px solid var(--color-border);
-    }
-
-    .kb-popup-left-panel .results-title {
-      font-family: var(--font-heading);
-      font-size: 12px;
-      font-weight: 600;
-      color: var(--color-text-primary);
-    }
-
-    .kb-popup-left-panel .results-count {
-      font-family: var(--font-body);
-      font-size: 11px;
-      color: var(--color-text-muted);
-    }
-
-    .kb-popup-left-panel .search-results-list {
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-      margin-top: 8px;
-    }
-
-    .kb-popup-left-panel .search-faq-item {
-      display: flex;
-      align-items: flex-start;
-      gap: 10px;
-      padding: 8px 10px;
-      border-radius: var(--radius-input);
-      cursor: pointer;
-      transition: all 0.15s ease;
-      background-color: var(--color-bg-primary);
-    }
-
-    .kb-popup-left-panel .search-faq-item:hover {
-      background-color: rgba(119, 194, 216, 0.05);
-    }
-
-    .kb-popup-left-panel .search-faq-item.active {
-      background-color: rgba(119, 194, 216, 0.12);
-    }
-
-    .kb-popup-left-panel .doc-icon {
-      font-size: 18px;
-      color: var(--color-text-muted);
-      margin-top: 2px;
-    }
-
-    .kb-popup-left-panel .search-faq-item.active .doc-icon {
-      color: var(--color-accent-teal);
-    }
-
-    .kb-popup-left-panel .search-faq-info {
-      display: flex;
-      flex-direction: column;
-      gap: 2px;
-      flex: 1;
-      min-width: 0;
-      text-align: left;
-    }
-
-    .kb-popup-left-panel .search-faq-title {
-      font-family: var(--font-body);
-      font-size: 12.5px;
-      font-weight: 500;
-      color: var(--color-text-primary);
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-
-    .kb-popup-left-panel .search-faq-path {
-      font-family: var(--font-body);
-      font-size: 11px;
-      color: var(--color-text-muted);
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-
-    .kb-popup-left-panel .empty-search-state {
-      padding: 30px 10px;
-      text-align: center;
-      color: var(--color-text-muted);
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      gap: 8px;
-    }
-
-    .kb-popup-left-panel .empty-search-state .material-icons {
-      font-size: 28px;
-      opacity: 0.5;
-    }
-
-    .kb-popup-left-panel .empty-search-state p {
-      font-size: 12px;
-      margin: 0;
     }
   `]
 })
 export class TicketsTabComponent implements OnInit {
-  private ticketService = inject(TicketService);
-  private authService = inject(AuthService);
-  private fb = inject(FormBuilder);
-  private destroyRef = inject(DestroyRef);
-  private http = inject(HttpClient);
-  private pollingSub?: Subscription;
-  private cooldownSub?: Subscription;
-  private route = inject(ActivatedRoute);
-  private router = inject(Router);
-  private initialViewDecided = signal(false);
-
-  nowTick = signal<number>(Date.now());
-  isTransferring = signal<boolean>(false);
+  private readonly ticketService = inject(TicketService);
+  private readonly authService = inject(AuthService);
+  private readonly fb = inject(FormBuilder);
+  private readonly destroyRef = inject(DestroyRef);
+  private readonly route = inject(ActivatedRoute);
+  private readonly router = inject(Router);
 
   @ViewChild('commentsList') commentsList?: ElementRef<HTMLDivElement>;
   @Output() ticketSelected = new EventEmitter<Ticket>();
 
-  scrollToBottom(): void {
-    setTimeout(() => {
-      if (this.commentsList) {
-        try {
-          const element = this.commentsList.nativeElement;
-          element.scrollTop = element.scrollHeight;
-        } catch (err) {
-          console.error('Error scrolling to bottom:', err);
-        }
-      }
-    }, 100);
-  }
-
-  previousListMode = signal<'list' | 'archived'>('list');
-  isChatOpen = computed(() => this.ticketService.isChatOpen());
-
-  // KB shortcut popup state & methods
-  showKbPopup = signal<boolean>(false);
-  kbFaqs = signal<Faq[]>([]);
-  kbSearchQuery = signal<string>('');
-  kbSelectedFaq = signal<Faq | null>(null);
-
-  kbCategoryTree = computed<any[]>(() => {
-    return this.buildKbCategoryTree(this.kbFaqs());
-  });
-
-  kbFilteredFaqs = computed<Faq[]>(() => {
-    const query = this.kbSearchQuery().toLowerCase().trim();
-    const all = this.kbFaqs();
-    if (!query) return [];
-
-    return all.filter(faq => {
-      const matchQuestion = faq.questions.toLowerCase().includes(query);
-      const matchAnswer = faq.answers.toLowerCase().includes(query);
-      const matchLabel = faq.label.toLowerCase().includes(query);
-      const matchTags = faq.tags && faq.tags.some(tag => tag.toLowerCase().includes(query));
-      return matchQuestion || matchAnswer || matchLabel || matchTags;
-    });
-  });
-
-  openKbPopup(): void {
-    const token = sessionStorage.getItem('hsi_token');
-    const headers = new HttpHeaders().set('Authorization', `Bearer ${token}`);
-
-    this.http.get<Faq[]>('/api/faqs', { headers }).subscribe({
-      next: (data) => {
-        this.kbFaqs.set(data);
-        this.kbSearchQuery.set('');
-        this.kbSelectedFaq.set(null);
-        this.showKbPopup.set(true);
-      },
-      error: (err) => {
-        console.error('Error loading FAQs for ticket reply shortcut:', err);
-      }
-    });
-  }
-
-  closeKbPopup(): void {
-    this.showKbPopup.set(false);
-    this.kbSelectedFaq.set(null);
-    this.kbSearchQuery.set('');
-  }
-
-  selectKbFaq(faq: Faq): void {
-    this.kbSelectedFaq.set(faq);
-  }
-
-  insertKbAnswer(faq: Faq): void {
-    const textToInsert = faq.questions + '\n' + faq.answers;
-    if (this.newCommentText.trim()) {
-      this.newCommentText += '\n\n' + textToInsert;
-    } else {
-      this.newCommentText = textToInsert;
-    }
-    this.closeKbPopup();
-  }
-
-  toggleKbNode(node: any): void {
-    node.isExpanded = !node.isExpanded;
-  }
-
-  private buildKbCategoryTree(faqs: Faq[]): any[] {
-    const root: any[] = [];
-
-    faqs.forEach(faq => {
-      const parts = faq.label.split('/').map(s => s.trim()).filter(Boolean);
-      if (parts.length === 0) return;
-
-      let currentLevel = root;
-      let pathAccumulator = '';
-
-      parts.forEach((part, index) => {
-        pathAccumulator = pathAccumulator ? `${pathAccumulator} / ${part}` : part;
-        const isLast = index === parts.length - 1;
-
-        let node = currentLevel.find(n => n.name === part);
-        if (!node) {
-          node = {
-            name: part,
-            fullName: pathAccumulator,
-            subcategories: [],
-            faqs: [],
-            isExpanded: false,
-            totalCount: 0
-          };
-          currentLevel.push(node);
-        }
-
-        if (isLast) {
-          node.faqs.push(faq);
-        }
-
-        currentLevel = node.subcategories;
-      });
-    });
-
-    const calculateCounts = (nodes: any[]): number => {
-      let count = 0;
-      nodes.forEach(node => {
-        const subCount = calculateCounts(node.subcategories);
-        node.totalCount = node.faqs.length + subCount;
-        count += node.totalCount;
-      });
-      return count;
-    };
-
-    calculateCounts(root);
-    return root;
-  }
-  archivedTicketIds = signal<string[]>([]);
-  showResolveConfirmModal = signal(false);
-  ticketToResolveId = signal('');
-  showPriorityConfirmModal = signal(false);
-  pendingPriorityChange = signal<{ ticketId: string, newPriority: string, selectEl: any } | null>(null);
-
-  activeTickets = computed(() => {
-    const all = this.ticketService.tickets();
-    const role = this.currentUserRole();
-    const currentUserId = this.currentUserId();
-    return all.filter(t => {
-      if (t.status === 'resuelto' && this.isTicketArchived(t)) {
-        if (role !== 'user') {
-          return t.assigned_to !== currentUserId;
-        }
-        return false;
-      }
-      return true;
-    });
-  });
-
-  readTicketIds = signal<string[]>([]);
-  selectedStatusFilter = signal<'todos' | 'abierto' | 'en_progreso' | 'reabierto' | 'transferido' | 'resuelto'>('todos');
-  searchQuery = signal<string>('');
-
-  // User filter signals
-  userSort = signal<'recent' | 'oldest' | 'priority' | 'alphabetical'>('recent');
-  userStatusFilter = signal<'all' | 'no_response' | 'in_progress' | 'open' | 'resolved'>('all');
-  userTagFilter = signal<string>('all');
-
-  userTags = computed(() => {
-    const role = this.currentUserRole();
-    if (role !== 'user') return [];
-
-    const all = this.ticketService.tickets();
-    const isArchivedMode = this.innerViewMode() === 'archived';
-
-    // Collect tags from tickets that belong to the current list view (active vs archived)
-    const relevantTickets = all.filter(t => {
-      const isArchived = t.status === 'resuelto' && this.isTicketArchived(t);
-      return isArchivedMode ? isArchived : !isArchived;
-    });
-
-    const tagsSet = new Set<string>();
-    for (const t of relevantTickets) {
-      if (t.tags) {
-        for (const tag of t.tags) {
-          tagsSet.add(tag);
-        }
-      }
-    }
-
-    const uniqueTags: string[] = [];
-    const seen = new Set<string>();
-    for (const tag of tagsSet) {
-      const cleaned = this.cleanTagName(tag);
-      if (!seen.has(cleaned)) {
-        seen.add(cleaned);
-        uniqueTags.push(tag);
-      } else {
-        const index = uniqueTags.findIndex(t => this.cleanTagName(t) === cleaned);
-        if (index !== -1 && tag.includes('ó') && !uniqueTags[index].includes('ó')) {
-          uniqueTags[index] = tag;
-        }
-      }
-    }
-    return uniqueTags.sort((a, b) => a.localeCompare(b));
-  });
-
-  hasActiveUserFilters = computed(() => {
-    const isArchived = this.innerViewMode() === 'archived';
-    return this.searchQuery() !== '' ||
-      this.userSort() !== 'recent' ||
-      (!isArchived && this.userStatusFilter() !== 'all') ||
-      this.userTagFilter() !== 'all';
-  });
-
-  clearUserFilters(): void {
-    this.searchQuery.set('');
-    this.userSort.set('recent');
-    this.userStatusFilter.set('all');
-    this.userTagFilter.set('all');
-  }
-
-  clearSearch(): void {
-    this.searchQuery.set('');
-  }
-
-  lastSeenMessageTimes = signal<{ [ticketId: string]: string }>({});
-  get toastMessage() { return this.ticketService.toastMessage; }
-  get toastTicketId() { return this.ticketService.toastTicketId; }
-  get toastTitle() { return this.ticketService.toastTitle; }
-  notifiedMessageIds = new Set<string>();
-  previousTicketsMap = new Map<string, { priority: string; status: string; assigned_to?: string; close_requested?: boolean }>();
-  isFirstLoad = true;
-  lastUserId: string | null = null;
-
-  systemTags = signal<any[]>([]);
-
-  // Transfer modal signals
-  showTransferModal = signal(false);
-  ticketToTransfer = signal<Ticket | null>(null);
-  transferSearchQuery = signal('');
-  selectedSpecializationFilter = signal('Todos');
-  onlineStatusFilter = signal<'todos' | 'online' | 'offline'>('todos');
-  selectedTransferAgentId = signal('');
-  transferReason = signal('');
-
-  availableSpecializations = computed(() => {
-    const list = this.systemTags().map(t => t.name);
-    // Combine 'Acceso' and 'Autenticación' if both are in list to match screenshot
-    const hasAcceso = list.some(t => t.toLowerCase() === 'acceso');
-    const hasAutenticacion = list.some(t => t.toLowerCase() === 'autenticación' || t.toLowerCase() === 'autenticacion');
-    let filtered = list.filter(t => t.toLowerCase() !== 'acceso' && t.toLowerCase() !== 'autenticación' && t.toLowerCase() !== 'autenticacion');
-    if (hasAcceso || hasAutenticacion) {
-      filtered = ['Acceso y Autenticación', ...filtered];
-    }
-    return filtered;
-  });
-
-  filteredAgentsForTransfer = computed(() => {
-    const query = this.transferSearchQuery().toLowerCase().trim();
-    const specFilter = this.selectedSpecializationFilter();
-    const statusFilter = this.onlineStatusFilter();
-    const currentUserId = this.currentUserId();
-    const assignedTo = this.ticketToTransfer()?.assigned_to;
-
-    return this.agentsList().filter(agent => {
-      // 0. Exclude self and currently assigned agent (prevent self-transfer)
-      if (agent.id === currentUserId || (assignedTo && agent.id === assignedTo)) {
-        return false;
-      }
-
-      // 1. Text Search Filter
-      const name = `${agent.first_name} ${agent.last_name}`.toLowerCase();
-      const spec = (agent.specialization || '').toLowerCase();
-      const matchesSearch = !query || name.includes(query) || spec.includes(query);
-
-      // 2. Specialization Chip Filter
-      let matchesSpec = true;
-      if (specFilter !== 'Todos') {
-        if (specFilter === 'Acceso y Autenticación') {
-          matchesSpec = agent.specialization === 'Acceso' || agent.specialization === 'Autenticación' || agent.specialization === 'Acceso y Autenticación';
-        } else {
-          matchesSpec = agent.specialization === specFilter;
-        }
-      }
-
-      // 3. Online/Offline Status Filter
-      let matchesStatus = true;
-      if (statusFilter === 'online') {
-        matchesStatus = agent.is_active === true;
-      } else if (statusFilter === 'offline') {
-        matchesStatus = agent.is_active === false;
-      }
-
-      return matchesSearch && matchesSpec && matchesStatus;
-    });
-  });
-
-  isTransferDisabled = computed(() => {
-    if (this.isTransferring()) {
-      return true;
-    }
-
-    const ticket = this.ticketToTransfer();
-    if (!ticket || ticket.status === 'resuelto') {
-      return true;
-    }
-
-    const agentId = this.selectedTransferAgentId();
-    const reason = this.transferReason().trim();
-
-    // Disabled if no agent selected, self-transfer, or reason is less than 4 chars
-    if (!agentId || agentId === this.currentUserId() || reason.length < 4) {
-      return true;
-    }
-
-    // Also disable if the selected agent is not active (offline)
-    const agent = this.agentsList().find(a => a.id === agentId);
-    return !agent || !agent.is_active;
-  });
-
-  // Agent dynamic statistics cards
-  statsTotal = computed(() => this.activeTickets().length);
-  statsAbiertos = computed(() => this.activeTickets().filter(t => t.status === 'abierto' && !t.assigned_to).length);
-  statsProgreso = computed(() => {
-    const currentUserId = this.currentUserId();
-    return this.activeTickets().filter(t => t.status === 'en_progreso' && t.assigned_to === currentUserId).length;
-  });
-  statsReabiertos = computed(() => {
-    const currentUserId = this.currentUserId();
-    return this.activeTickets().filter(t => t.status === 'reabierto' && t.assigned_to === currentUserId).length;
-  });
-  statsTransferidos = computed(() => {
-    const currentUserId = this.currentUserId();
-    return this.activeTickets().filter(t => t.status === 'transferido' && t.assigned_to === currentUserId).length;
-  });
-  statsResueltos = computed(() => {
-    const currentUserId = this.currentUserId();
-    return this.activeTickets().filter(t => t.status === 'resuelto' && t.assigned_to === currentUserId).length;
-  });
-
+  private readonly initialViewDecided = signal(false);
 
   innerViewMode = signal<ViewMode>('create');
   previousListMode = signal<'list' | 'archived'>('list');
@@ -3848,6 +2328,8 @@ export class TicketsTabComponent implements OnInit {
   showKbPopup = signal(false);
   showTransferModal = signal(false);
   ticketToTransfer = signal<Ticket | null>(null);
+  isTransferring = signal(false);
+  nowTick = signal<number>(Date.now());
   showResolveConfirmModal = signal(false);
   ticketToResolveId = signal('');
   showPriorityConfirmModal = signal(false);
@@ -4012,176 +2494,7 @@ export class TicketsTabComponent implements OnInit {
     });
 
     effect(() => {
-      const tickets = this.ticketService.tickets();
-      const user = this.authService.currentUser();
-      if (!user) {
-        this.previousTicketsMap.clear();
-        this.isFirstLoad = true;
-        this.lastUserId = null;
-        return;
-      }
-
-      const role = this.currentUserRole();
-
-      if (this.lastUserId !== user.id) {
-        this.previousTicketsMap.clear();
-        this.isFirstLoad = true;
-        this.lastUserId = user.id;
-      }
-
-      if (tickets.length === 0) return;
-
-      if (this.isFirstLoad) {
-        for (const t of tickets) {
-          this.previousTicketsMap.set(t.id, {
-            priority: t.priority,
-            status: t.status,
-            assigned_to: t.assigned_to,
-            close_requested: t.close_requested
-          });
-        }
-        this.isFirstLoad = false;
-        return;
-      }
-
-      let hasNewNotification = false;
-      let toastMsg = '';
-      let toastId = '';
-      let toastType: 'mensaje' | 'prioridad' | 'agente' | 'estado' = 'mensaje';
-
-      for (const t of tickets) {
-        const prevState = this.previousTicketsMap.get(t.id);
-        let changed = false;
-
-        if (prevState) {
-          if (role === 'user') {
-            // --- USER NOTIFICATIONS ---
-            if (prevState.priority !== t.priority) {
-              toastMsg = `La prioridad del ticket "${t.title}" cambió de "${prevState.priority}" a "${t.priority}".`;
-              toastId = t.id;
-              toastType = 'prioridad';
-              hasNewNotification = true;
-              changed = true;
-            } else if (prevState.assigned_to !== t.assigned_to) {
-              const oldAgent = prevState.assigned_to ? this.getAgentName(prevState.assigned_to) : 'Ninguno';
-              const newAgent = t.assigned_to ? this.getAgentName(t.assigned_to) : 'Ninguno';
-              toastMsg = `El ticket "${t.title}" fue asignado a "${newAgent}".`;
-              toastId = t.id;
-              toastType = 'agente';
-              hasNewNotification = true;
-              changed = true;
-            } else if (prevState.status !== t.status || prevState.close_requested !== t.close_requested) {
-              if (t.status !== 'abierto') {
-                const statusMap: { [key: string]: string } = {
-                  'en_progreso': 'En progreso',
-                  'resuelto': 'Resuelto',
-                  'transferido': 'Transferido',
-                  'reabierto': 'Reabierto'
-                };
-                const friendlyStatus = statusMap[t.status] || t.status;
-
-                if (t.status === 'resuelto' && prevState.status !== 'resuelto') {
-                  toastMsg = `El ticket "${t.title}" ha sido resuelto.`;
-                } else if (t.close_requested && !prevState.close_requested) {
-                  toastMsg = `Solicitud para resolver el ticket: "${t.title}".`;
-                } else if (!t.close_requested && prevState.close_requested && t.status !== 'resuelto') {
-                  toastMsg = `La propuesta de resolución para el ticket "${t.title}" fue rechazada.`;
-                } else {
-                  toastMsg = `El estado del ticket "${t.title}" cambió a "${friendlyStatus}".`;
-                }
-                toastId = t.id;
-                toastType = 'estado';
-                hasNewNotification = true;
-                changed = true;
-              }
-            }
-          } else {
-            // --- AGENT/ADMIN/OWNER NOTIFICATIONS ---
-            // 1. User approved closure (status changed to resolved)
-            if (prevState.status !== 'resuelto' && t.status === 'resuelto') {
-              toastMsg = `El usuario aprobó el cierre del ticket "${t.title}".`;
-              toastId = t.id;
-              toastType = 'estado';
-              hasNewNotification = true;
-              changed = true;
-            }
-            // 2. User rejected closure (close_requested changed from true to false and status is not resolved)
-            else if (prevState.close_requested && !t.close_requested && t.status !== 'resuelto') {
-              toastMsg = `El usuario rechazó la propuesta de resolución del ticket "${t.title}".`;
-              toastId = t.id;
-              toastType = 'estado';
-              hasNewNotification = true;
-              changed = true;
-            }
-          }
-
-          if (changed && t.messages && t.messages.length > 0) {
-            for (const msg of t.messages) {
-              this.notifiedMessageIds.add(msg.id);
-            }
-          }
-
-          // Update the tracked state
-          this.previousTicketsMap.set(t.id, {
-            priority: t.priority,
-            status: t.status,
-            assigned_to: t.assigned_to,
-            close_requested: t.close_requested
-          });
-        } else {
-          // Initialize tracking for newly arrived ticket
-          this.previousTicketsMap.set(t.id, {
-            priority: t.priority,
-            status: t.status,
-            assigned_to: t.assigned_to,
-            close_requested: t.close_requested
-          });
-        }
-
-        // If no state change occurred, check for new messages
-        if (!changed && this.hasUnreadResponse(t)) {
-          const lastMsg = t.messages![t.messages!.length - 1];
-          const sel = this.selectedTicket();
-          const isCurrentlyViewing = sel && sel.id === t.id && this.innerViewMode() === 'detail';
-
-          if (isCurrentlyViewing) {
-            this.markTicketMessagesAsSeen(t.id, new Date(lastMsg.created_at));
-          } else if (!this.notifiedMessageIds.has(lastMsg.id)) {
-            const canNotifyMessage = (role === 'user') || (role !== 'user' && lastMsg.role === 'user');
-            if (canNotifyMessage) {
-              this.notifiedMessageIds.add(lastMsg.id);
-              if (lastMsg.role === 'system') {
-                toastMsg = lastMsg.content;
-              } else {
-                toastMsg = `El ticket "${t.title}" tiene un nuevo mensaje.`;
-              }
-              toastId = t.id;
-              toastType = 'mensaje';
-              hasNewNotification = true;
-            }
-          }
-        }
-      }
-
-      if (hasNewNotification) {
-        const titleMap = {
-          'mensaje': 'Nueva respuesta',
-          'prioridad': 'Cambio de prioridad',
-          'agente': 'Cambio de agente',
-          'estado': 'Cambio de estado'
-        };
-        this.ticketService.toastTitle.set(titleMap[toastType]);
-        this.toastMessage.set(toastMsg);
-        this.toastTicketId.set(toastId);
-
-        // Auto-close toast after 15 seconds
-        setTimeout(() => {
-          if (this.toastTicketId() === toastId) {
-            this.toastMessage.set(null);
-            this.toastTicketId.set(null);
-          }
-        }, 15000);
-      }
+      this.evaluateTicketNotifications();
     });
 
     effect(() => {
@@ -4229,74 +2542,23 @@ export class TicketsTabComponent implements OnInit {
       this.ticketService.loadTicketsForUser(user.username);
     }
 
-    // 🕒 INICIO DEL POLLING SILENCIOSO (Cada 3 segundos)
-    this.pollingSub = interval(3000).subscribe(() => {
-      this.recargarMensajesSilencioso();
-    });
+    interval(3000)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe(() => this.recargarMensajesSilencioso());
 
-    // ⏱️ Reloj de 1 segundo para actualizar el temporizador de cooldown tras rechazo de cierre
-    this.cooldownSub = interval(1000).subscribe(() => {
-      const sel = this.selectedTicket();
-      if (this.innerViewMode() === 'detail' && sel?.close_rejected_at) {
-        this.nowTick.set(Date.now());
-      }
-    });
-
-    // 🧹 LIMPIEZA AUTOMÁTICA: Usamos tu destroyRef para apagar el reloj
-    this.destroyRef.onDestroy(() => {
-      if (this.pollingSub) {
-        this.pollingSub.unsubscribe();
-      }
-      if (this.cooldownSub) {
-        this.cooldownSub.unsubscribe();
-      }
-    });
+    interval(1000)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe(() => {
+        if (this.innerViewMode() === 'detail' && this.selectedTicket()?.close_rejected_at) {
+          this.nowTick.set(Date.now());
+        }
+      });
   }
 
-  private parseTicket(raw: any, fallbackMessages?: TicketMessage[]): Ticket {
-    return {
-      ...raw,
-      created_at: new Date(raw.created_at),
-      updated_at: new Date(raw.updated_at),
-      closed_at: raw.closed_at ? new Date(raw.closed_at) : undefined,
-      resolved_at: raw.resolved_at ? new Date(raw.resolved_at) : undefined,
-      reopened_at: raw.reopened_at ? new Date(raw.reopened_at) : undefined,
-      close_rejected_at: raw.close_rejected_at ? new Date(raw.close_rejected_at) : undefined,
-      messages: raw.messages
-        ? raw.messages.map((m: any) => ({
-            ...m,
-            created_at: new Date(m.created_at)
-          }))
-        : (fallbackMessages ?? [])
-    };
-  }
+  // --- Polling & Catalogs ---
 
-  recargarMensajesSilencioso() {
-    const sel = this.selectedTicket();
-
-    if (sel && this.innerViewMode() === 'detail' && !this.isEditing() && !this.isSendingComment()) {
-      this.ticketService.getTicketDetails(sel.id).subscribe({
-        next: (updatedTicket) => {
-          const mensajesActuales = sel.messages?.length || 0;
-          const mensajesNuevos = updatedTicket.messages?.length || 0;
-          const prevRejectedAt = sel.close_rejected_at ? new Date(sel.close_rejected_at).getTime() : 0;
-          const nextRejectedAt = updatedTicket.close_rejected_at ? new Date(updatedTicket.close_rejected_at).getTime() : 0;
-          const prevReopenedAt = sel.reopened_at ? new Date(sel.reopened_at).getTime() : 0;
-          const nextReopenedAt = updatedTicket.reopened_at ? new Date(updatedTicket.reopened_at).getTime() : 0;
-
-          const hasChanged =
-            mensajesNuevos !== mensajesActuales ||
-            updatedTicket.status !== sel.status ||
-            updatedTicket.priority !== sel.priority ||
-            updatedTicket.assigned_to !== sel.assigned_to ||
-            !!updatedTicket.close_requested !== !!sel.close_requested ||
-            prevRejectedAt !== nextRejectedAt ||
-            prevReopenedAt !== nextReopenedAt;
-
-          if (hasChanged) {
-            const parsed = this.parseTicket(updatedTicket);
-            this.nowTick.set(Date.now());
-            this.selectedTicket.set(parsed);
+  recargarMensajesSilencioso(): void {
+    if (!this.authService.isLoggedIn()) return;
 
     const sel = this.selectedTicket();
     if (sel && this.innerViewMode() === 'detail' && !this.isEditing() && !this.isSendingComment()) {
@@ -4307,14 +2569,22 @@ export class TicketsTabComponent implements OnInit {
           next: updated => {
             const currentCount = sel.messages?.length || 0;
             const nextCount = updated.messages?.length || 0;
+            const prevRejectedAt = sel.close_rejected_at ? new Date(sel.close_rejected_at).getTime() : 0;
+            const nextRejectedAt = updated.close_rejected_at ? new Date(updated.close_rejected_at).getTime() : 0;
+            const prevReopenedAt = sel.reopened_at ? new Date(sel.reopened_at).getTime() : 0;
+            const nextReopenedAt = updated.reopened_at ? new Date(updated.reopened_at).getTime() : 0;
+
             const hasChanges =
               nextCount !== currentCount ||
               updated.status !== sel.status ||
               updated.priority !== sel.priority ||
               updated.assigned_to !== sel.assigned_to ||
-              updated.close_requested !== sel.close_requested;
+              updated.close_requested !== sel.close_requested ||
+              prevRejectedAt !== nextRejectedAt ||
+              prevReopenedAt !== nextReopenedAt;
 
             if (hasChanges) {
+              this.nowTick.set(Date.now());
               this.selectedTicket.set(updated);
               const lastMsgTime =
                 updated.messages && updated.messages.length > 0
@@ -4519,6 +2789,7 @@ export class TicketsTabComponent implements OnInit {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: fullTicket => {
+          this.nowTick.set(Date.now());
           this.selectedTicket.set(fullTicket);
           this.setViewMode('detail');
           this.ticketSelected.emit(fullTicket);
@@ -4555,6 +2826,55 @@ export class TicketsTabComponent implements OnInit {
     return (ticket.messages || []).some(
       m => m.role === 'agent' || m.role === 'admin' || m.role === 'owner'
     );
+  }
+
+  hasAgentCommented(ticket: Ticket): boolean {
+    if (!ticket || !ticket.messages) return false;
+    const reopenedAtMs = ticket.reopened_at ? new Date(ticket.reopened_at).getTime() : null;
+    return ticket.messages.some(m => {
+      const isAgentRole = m.role === 'agent' || m.role === 'admin' || m.role === 'owner';
+      if (!isAgentRole) return false;
+      if (reopenedAtMs !== null) {
+        return new Date(m.created_at).getTime() > reopenedAtMs;
+      }
+      return true;
+    });
+  }
+
+  getCloseCooldownSeconds(ticket: Ticket): number {
+    if (!ticket?.close_rejected_at) return 0;
+    const rejectedAtMs = new Date(ticket.close_rejected_at).getTime();
+
+    if (ticket.messages?.some(m => m.role === 'user' && new Date(m.created_at).getTime() > rejectedAtMs)) {
+      return 0;
+    }
+
+    const totalCooldownMs = 5 * 60 * 1000;
+    const remainingMs = totalCooldownMs - (this.nowTick() - rejectedAtMs);
+    if (remainingMs <= 0) return 0;
+    return Math.min(300, Math.ceil(remainingMs / 1000));
+  }
+
+  formatCooldown(totalSeconds: number): string {
+    const mins = Math.floor(totalSeconds / 60);
+    const secs = totalSeconds % 60;
+    return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  }
+
+  getResolveButtonTooltip(ticket: Ticket): string {
+    if (!this.hasAgentCommented(ticket)) {
+      return ticket.reopened_at
+        ? 'Debes interactuar al menos una vez con el usuario luego de reabrir el ticket antes de poder solicitar su resolución'
+        : 'Debes responder al ticket al menos una vez antes de poder proponer su resolución';
+    }
+    if (ticket.close_requested) {
+      return 'Ya has solicitado el cierre del ticket';
+    }
+    const cooldown = this.getCloseCooldownSeconds(ticket);
+    if (cooldown > 0) {
+      return `El usuario rechazó la solicitud. Podrás reintentar en ${this.formatCooldown(cooldown)} o cuando el usuario envíe una respuesta.`;
+    }
+    return 'Resolver Ticket';
   }
 
   onEditStart(): void {
@@ -4605,6 +2925,7 @@ export class TicketsTabComponent implements OnInit {
             .pipe(takeUntilDestroyed(this.destroyRef))
             .subscribe({
               next: updated => {
+                this.nowTick.set(Date.now());
                 this.selectedTicket.set(updated);
                 this.isSendingComment.set(false);
               },
@@ -4628,6 +2949,7 @@ export class TicketsTabComponent implements OnInit {
   // --- Support Actions (Transfer, Resolve, Priority, Close) ---
 
   openTransferModal(ticket: Ticket): void {
+    if (ticket.status === 'resuelto') return;
     this.ticketToTransfer.set(ticket);
     this.showTransferModal.set(true);
   }
@@ -4638,47 +2960,138 @@ export class TicketsTabComponent implements OnInit {
   }
 
   onConfirmTransfer(payload: { agentId: string; reason: string }): void {
-    const ticketId = this.ticketToTransfer()?.id;
-    if (!ticketId) return;
+    if (this.isTransferring()) return;
 
+    const ticket = this.ticketToTransfer();
+    if (!ticket || ticket.status === 'resuelto' || payload.agentId === this.currentUserId()) return;
+
+    this.isTransferring.set(true);
     this.ticketService
-      .assignTicket(ticketId, payload.agentId, payload.reason)
+      .assignTicket(ticket.id, payload.agentId, payload.reason)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: updated => {
+          this.isTransferring.set(false);
           this.selectedTicket.set(updated);
           this.closeTransferModal();
           this.showTransferSuccess.set(true);
         },
-        error: err => console.error('Error transferring ticket:', err)
+        error: err => {
+          console.error('Error transferring ticket:', err);
+          this.isTransferring.set(false);
+          alert('No se pudo transferir el ticket: ' + (err.error?.error || err.message));
+        }
       });
   }
 
   openResolveConfirmation(ticketId: string): void {
+    const ticket = this.selectedTicket();
+    if (!ticket || ticket.status === 'resuelto' || ticket.close_requested) return;
+    if (!this.hasAgentCommented(ticket) || this.getCloseCooldownSeconds(ticket) > 0) return;
     this.ticketToResolveId.set(ticketId);
     this.showResolveConfirmModal.set(true);
   }
 
-  // Ticket Operations logic
-  onSelectTicket(t: Ticket): void {
-    if (this.currentUserRole() !== 'user') {
-      this.markTicketAsRead(t.id);
+  closeResolveConfirmation(): void {
+    this.showResolveConfirmModal.set(false);
+    this.ticketToResolveId.set('');
+  }
+
+  confirmResolve(): void {
+    const id = this.ticketToResolveId();
+    this.closeResolveConfirmation();
+    if (!id) return;
+
+    this.ticketService
+      .updateTicketStatus(id, 'resuelto')
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: updated => {
+          this.nowTick.set(Date.now());
+          this.selectedTicket.set(updated);
+        },
+        error: err => {
+          console.error('Error changing ticket status:', err);
+          alert(err.error?.error || 'No se pudo actualizar el estado del ticket');
+        }
+      });
+  }
+
+  onConfirmClose(ticketId: string): void {
+    this.ticketService
+      .confirmClose(ticketId)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: updated => this.selectedTicket.set(updated),
+        error: err => console.error('Error confirming ticket resolution:', err)
+      });
+  }
+
+  onRejectClose(ticketId: string): void {
+    this.ticketService
+      .rejectClose(ticketId)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: updated => {
+          this.nowTick.set(Date.now());
+          this.selectedTicket.set(updated);
+        },
+        error: err => console.error('Error rejecting ticket resolution:', err)
+      });
+  }
+
+  onAgentChangePriority(ticketId: string, event: Event): void {
+    const selectEl = event.target as HTMLSelectElement;
+    if (!selectEl) return;
+    const newPriority = selectEl.value;
+    const currentTicket = this.selectedTicket();
+    const oldPriority = currentTicket?.priority || 'Media';
+
+    if (currentTicket?.status === 'resuelto') {
+      selectEl.value = oldPriority;
+      return;
     }
-    this.ticketService.getTicketDetails(t.id).subscribe({
-      next: (fullTicket) => {
-        const parsed = this.parseTicket(fullTicket);
-        this.nowTick.set(Date.now());
-        this.selectedTicket.set(parsed);
-        this.setViewMode('detail');
-        this.ticketSelected.emit(parsed);
 
-        const lastMsgTime = parsed.messages && parsed.messages.length > 0
-          ? parsed.messages[parsed.messages.length - 1].created_at
-          : new Date();
-        this.markTicketMessagesAsSeen(parsed.id, lastMsgTime);
+    if (newPriority === oldPriority) return;
 
-        if (this.currentUserRole() === 'user' && parsed.status === 'resuelto') {
-          this.showReopenInfo.set(true);
+    this.pendingPriorityChange.set({ ticketId, newPriority, selectEl });
+    this.showPriorityConfirmModal.set(true);
+  }
+
+  closePriorityConfirmModal(): void {
+    const pending = this.pendingPriorityChange();
+    if (pending?.selectEl) {
+      pending.selectEl.value = this.selectedTicket()?.priority || 'Media';
+    }
+    this.showPriorityConfirmModal.set(false);
+    this.pendingPriorityChange.set(null);
+  }
+
+  confirmPriorityChange(): void {
+    const pending = this.pendingPriorityChange();
+    if (!pending) return;
+
+    if (this.selectedTicket()?.status === 'resuelto') {
+      this.closePriorityConfirmModal();
+      return;
+    }
+
+    this.showPriorityConfirmModal.set(false);
+    this.ticketService
+      .changePriority(pending.ticketId, pending.newPriority)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: updated => {
+          this.selectedTicket.set(updated);
+          this.pendingPriorityChange.set(null);
+        },
+        error: err => {
+          console.error('Error changing ticket priority:', err);
+          if (pending.selectEl) {
+            pending.selectEl.value = this.selectedTicket()?.priority || 'Media';
+          }
+          this.pendingPriorityChange.set(null);
+          alert('No se pudo cambiar la prioridad del ticket: ' + (err.error?.error || err.message));
         }
       });
   }
@@ -4779,26 +3192,12 @@ export class TicketsTabComponent implements OnInit {
     return 'low';
   }
 
-    this.ticketService.addComment(t.id, txt).subscribe({
-      next: () => {
-        this.newCommentText = '';
-        this.ticketService.getTicketDetails(t.id).subscribe({
-          next: (updatedTicket) => {
-            const parsed = this.parseTicket(updatedTicket);
-            this.nowTick.set(Date.now());
-            this.selectedTicket.set(parsed);
-            this.isSendingComment.set(false);
-          },
-          error: () => {
-            this.isSendingComment.set(false);
-          }
-        });
-      },
-      error: (err) => {
-        console.error('Error adding comment:', err);
-        this.isSendingComment.set(false);
-      }
-    });
+  getPriorityEmoji(name: string): string {
+    const n = (name || '').toLowerCase();
+    if (n.includes('crit') || n.includes('crít')) return '🔴';
+    if (n.includes('alta')) return '🟠';
+    if (n.includes('media')) return '🟡';
+    return '🟢';
   }
 
   getTicketUserInitials(userId: string): string {
@@ -4860,41 +3259,17 @@ export class TicketsTabComponent implements OnInit {
     });
   }
 
-  onAssignChange(ticketId: string, event: Event): void {
-    const select = event.target as HTMLSelectElement;
-    const agentId = select.value;
-    if (!agentId || agentId === this.currentUserId()) return;
-    if (this.selectedTicket()?.status === 'resuelto') return;
-
-    this.ticketService.assignTicket(ticketId, agentId).subscribe({
-      next: (updatedTicket) => {
-        const parsed = this.parseTicket(updatedTicket, this.selectedTicket()?.messages);
-        this.selectedTicket.set(parsed);
-      },
-      error: (err) => {
-        console.error('Error reassigning ticket:', err);
-      }
-    });
+  private resetCreateForm(): void {
+    this.ticketForm.reset();
+    this.institutionQuery.set('');
+    this.selectedTags.set([]);
+    this.attachments.set([]);
+    this.selectedPriority.set('Media');
   }
 
-  changeStatusQuick(ticketId: string, status: string): void {
-    this.ticketService.updateTicketStatus(ticketId, status).subscribe({
-      next: (updatedTicket) => {
-        const parsed = this.parseTicket(updatedTicket, this.selectedTicket()?.messages);
-        this.nowTick.set(Date.now());
-        this.selectedTicket.set(parsed);
-        this.ticketService.getTicketDetails(ticketId).subscribe({
-          next: (fullTicket) => {
-            this.nowTick.set(Date.now());
-            this.selectedTicket.set(this.parseTicket(fullTicket));
-          }
-        });
-      },
-      error: (err) => {
-        console.error('Error changing ticket status:', err);
-        alert(err.error?.error || 'No se pudo actualizar el estado del ticket');
-      }
-    });
+  private processFiles(files: FileList): void {
+    const names = Array.from(files).map(f => f.name);
+    this.attachments.update(prev => [...prev, ...names]);
   }
 
   private scrollToBottom(): void {
@@ -4973,15 +3348,13 @@ export class TicketsTabComponent implements OnInit {
     }
   }
 
-  openTransferModal(ticket: Ticket): void {
-    if (ticket.status === 'resuelto') return;
-    this.ticketToTransfer.set(ticket);
-    this.selectedTransferAgentId.set('');
-    this.transferReason.set('');
-    this.transferSearchQuery.set('');
-    this.selectedSpecializationFilter.set('Todos');
-    this.onlineStatusFilter.set('todos');
-    this.showTransferModal.set(true);
+  private initReadTickets(userId: string): void {
+    const stored = this.safeGetStorage<string[]>(`read_ticket_ids_${userId}`);
+    if (stored) {
+      this.readTicketIds.set(stored);
+      return;
+    }
+    this.readTicketIds.set(this.safeGetStorage<string[]>('read_ticket_ids') || []);
   }
 
   private initLastSeenTimes(userId: string): void {
@@ -4990,9 +3363,22 @@ export class TicketsTabComponent implements OnInit {
     );
   }
 
-  selectAgentForTransfer(agent: any): void {
-    if (!agent.is_active || agent.id === this.currentUserId()) return; // Cannot select inactive agents or self
-    this.selectedTransferAgentId.set(agent.id);
+  private initArchivedTickets(userId: string, username: string): void {
+    const usernameKey = `hsi_archived_tickets_${username}`;
+    const byUsername = this.safeGetStorage<string[]>(usernameKey);
+    if (byUsername) {
+      this.archivedTicketIds.set(byUsername);
+      return;
+    }
+    const migrated =
+      this.safeGetStorage<string[]>(`hsi_archived_tickets_${userId}`) ||
+      this.safeGetStorage<string[]>('hsi_archived_tickets');
+    if (migrated) {
+      this.archivedTicketIds.set(migrated);
+      this.safeSetStorage(usernameKey, migrated);
+    } else {
+      this.archivedTicketIds.set([]);
+    }
   }
 
   private markTicketAsRead(ticketId: string): void {
@@ -5004,45 +3390,14 @@ export class TicketsTabComponent implements OnInit {
     this.safeSetStorage(`read_ticket_ids_${userId}`, updated);
   }
 
-  confirmTransfer(): void {
-    if (this.isTransferring()) return;
+  private markTicketMessagesAsSeen(ticketId: string, lastMsgTime: Date): void {
+    const user = this.authService.currentUser();
+    if (!user) return;
 
-    const ticket = this.ticketToTransfer();
-    const ticketId = ticket?.id;
-    const agentId = this.selectedTransferAgentId();
-    const reason = this.transferReason().trim();
-
-    if (!ticketId || !agentId || agentId === this.currentUserId() || reason.length < 4 || ticket?.status === 'resuelto') return;
-
-    this.isTransferring.set(true);
-    this.ticketService.assignTicket(ticketId, agentId, reason).subscribe({
-      next: (updatedTicket) => {
-        const parsed = this.parseTicket(updatedTicket, this.selectedTicket()?.messages);
-        this.selectedTicket.set(parsed);
-        this.ticketService.getTicketDetails(ticketId).subscribe({
-          next: (fullTicket) => {
-            this.selectedTicket.set(this.parseTicket(fullTicket));
-          }
-        });
-        this.isTransferring.set(false);
-        this.closeTransferModal();
-        this.showTransferSuccess.set(true);
-      },
-      error: (err) => {
-        console.error('Error transferring ticket:', err);
-        this.isTransferring.set(false);
-        alert('No se pudo transferir el ticket: ' + (err.error?.error || err.message));
-      }
-    });
-  }
-
-  openResolveConfirmation(ticketId: string): void {
-    const ticket = this.selectedTicket();
-    if (!ticket || ticket.status === 'resuelto' || ticket.close_requested) return;
-    if (!this.hasAgentCommented(ticket) || this.getCloseCooldownSeconds(ticket) > 0) return;
-    this.ticketToResolveId.set(ticketId);
-    this.showResolveConfirmModal.set(true);
-  }
+    const ticket = this.ticketService.tickets().find(t => t.id === ticketId);
+    if (ticket && !this.isUserRole() && ticket.assigned_to !== user.id) {
+      return;
+    }
 
     const times = { ...this.lastSeenMessageTimes(), [ticketId]: lastMsgTime.toISOString() };
     this.lastSeenMessageTimes.set(times);
@@ -5054,69 +3409,32 @@ export class TicketsTabComponent implements OnInit {
     }
   }
 
-  hasAgentCommented(ticket: Ticket): boolean {
-    if (!ticket || !ticket.messages) return false;
-    const reopenedAtMs = ticket.reopened_at ? new Date(ticket.reopened_at).getTime() : null;
-    return ticket.messages.some(m => {
-      const isAgentRole = m.role === 'agent' || m.role === 'admin' || m.role === 'owner';
-      if (!isAgentRole) return false;
-      if (reopenedAtMs !== null) {
-        return new Date(m.created_at).getTime() > reopenedAtMs;
-      }
-      return true;
-    });
-  }
-
-  getCloseCooldownSeconds(ticket: Ticket): number {
-    if (!ticket || !ticket.close_rejected_at) return 0;
-    const rejectedAtMs = new Date(ticket.close_rejected_at).getTime();
-
-    // Si el usuario envió una respuesta luego de rechazar la solicitud, el timer queda obsoleto
-    if (ticket.messages && ticket.messages.some(m => m.role === 'user' && new Date(m.created_at).getTime() > rejectedAtMs)) {
-      return 0;
+  private evaluateTicketNotifications(): void {
+    const tickets = this.ticketService.tickets();
+    const user = this.authService.currentUser();
+    if (!user) {
+      this.previousTicketsMap.clear();
+      this.isFirstLoad = true;
+      this.lastUserId = null;
+      return;
     }
 
-    const totalCooldownMs = 5 * 60 * 1000;
-    const remainingMs = totalCooldownMs - (this.nowTick() - rejectedAtMs);
-    if (remainingMs <= 0) return 0;
-    return Math.min(300, Math.ceil(remainingMs / 1000));
-  }
-
-  formatCooldown(totalSeconds: number): string {
-    const mins = Math.floor(totalSeconds / 60);
-    const secs = totalSeconds % 60;
-    return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
-  }
-
-  getResolveButtonTooltip(ticket: Ticket): string {
-    if (!this.hasAgentCommented(ticket)) {
-      return ticket.reopened_at
-        ? 'Debes interactuar al menos una vez con el usuario luego de reabrir el ticket antes de poder solicitar su resolución'
-        : 'Debes responder al ticket al menos una vez antes de poder proponer su resolución';
+    if (this.lastUserId !== user.id) {
+      this.previousTicketsMap.clear();
+      this.isFirstLoad = true;
+      this.lastUserId = user.id;
     }
-    if (ticket.close_requested) {
-      return 'Ya has solicitado el cierre del ticket';
-    }
-    const cooldown = this.getCloseCooldownSeconds(ticket);
-    if (cooldown > 0) {
-      return `El usuario rechazó la solicitud. Podrás reintentar en ${this.formatCooldown(cooldown)} o cuando el usuario envíe una respuesta.`;
-    }
-    return 'Resolver Ticket';
-  }
 
-  onConfirmClose(ticketId: string): void {
-    this.ticketService.confirmClose(ticketId).subscribe({
-      next: (updatedTicket) => {
-        const parsed = this.parseTicket(updatedTicket, this.selectedTicket()?.messages);
-        this.selectedTicket.set(parsed);
-        this.ticketService.getTicketDetails(ticketId).subscribe({
-          next: (fullTicket) => {
-            this.selectedTicket.set(this.parseTicket(fullTicket));
-          }
+    if (tickets.length === 0) return;
+
+    if (this.isFirstLoad) {
+      for (const t of tickets) {
+        this.previousTicketsMap.set(t.id, {
+          priority: t.priority,
+          status: t.status,
+          assigned_to: t.assigned_to,
+          close_requested: t.close_requested
         });
-      },
-      error: (err) => {
-        console.error('Error confirming ticket resolution:', err);
       }
       this.isFirstLoad = false;
       return;
@@ -5185,21 +3503,9 @@ export class TicketsTabComponent implements OnInit {
           }
         }
 
-  onRejectClose(ticketId: string): void {
-    this.ticketService.rejectClose(ticketId).subscribe({
-      next: (updatedTicket) => {
-        const parsed = this.parseTicket(updatedTicket, this.selectedTicket()?.messages);
-        this.nowTick.set(Date.now());
-        this.selectedTicket.set(parsed);
-        this.ticketService.getTicketDetails(ticketId).subscribe({
-          next: (fullTicket) => {
-            this.nowTick.set(Date.now());
-            this.selectedTicket.set(this.parseTicket(fullTicket));
-          }
-        });
-      },
-      error: (err) => {
-        console.error('Error rejecting ticket resolution:', err);
+        if (changed && t.messages) {
+          t.messages.forEach(m => this.notifiedMessageIds.add(m.id));
+        }
       }
 
       this.previousTicketsMap.set(t.id, {
@@ -5227,12 +3533,25 @@ export class TicketsTabComponent implements OnInit {
       }
     }
 
-    if (currentTicket?.status === 'resuelto') {
-      selectEl.value = oldPriority;
-      return;
-    }
+    if (hasNewNotification) {
+      const titles = {
+        mensaje: 'Nueva respuesta',
+        prioridad: 'Cambio de prioridad',
+        agente: 'Cambio de agente',
+        estado: 'Cambio de estado'
+      };
+      this.toastTitle.set(titles[toastType]);
+      this.toastMessage.set(toastMsg);
+      this.toastTicketId.set(toastId);
 
-    if (newPriority === oldPriority) return;
+      setTimeout(() => {
+        if (this.toastTicketId() === toastId) {
+          this.toastMessage.set(null);
+          this.toastTicketId.set(null);
+        }
+      }, 15000);
+    }
+  }
 
   private setMockSystemTags(): void {
     this.systemTags.set([
@@ -5256,37 +3575,11 @@ export class TicketsTabComponent implements OnInit {
     }
   }
 
-  confirmPriorityChange(): void {
-    const pending = this.pendingPriorityChange();
-    if (!pending) return;
-
-    if (this.selectedTicket()?.status === 'resuelto') {
-      this.closePriorityConfirmModal();
-      return;
+  private safeSetStorage(key: string, value: unknown): void {
+    try {
+      localStorage.setItem(key, JSON.stringify(value));
+    } catch (e) {
+      console.error(`Error saving ${key}:`, e);
     }
-
-    this.showPriorityConfirmModal.set(false);
-
-    this.ticketService.changePriority(pending.ticketId, pending.newPriority).subscribe({
-      next: (updatedTicket) => {
-        const parsed = this.parseTicket(updatedTicket, this.selectedTicket()?.messages);
-        this.selectedTicket.set(parsed);
-        this.ticketService.getTicketDetails(pending.ticketId).subscribe({
-          next: (fullTicket) => {
-            this.selectedTicket.set(this.parseTicket(fullTicket));
-          }
-        });
-        this.pendingPriorityChange.set(null);
-      },
-      error: (err) => {
-        console.error('Error changing ticket priority:', err);
-        if (pending.selectEl) {
-          const currentTicket = this.selectedTicket();
-          pending.selectEl.value = currentTicket?.priority || 'Media';
-        }
-        this.pendingPriorityChange.set(null);
-        alert('No se pudo cambiar la prioridad del ticket: ' + (err.error?.error || err.message));
-      }
-    });
   }
 }
