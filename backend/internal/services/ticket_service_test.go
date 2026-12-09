@@ -86,6 +86,9 @@ func (m *mockTicketRepo) GetAgents() ([]models.User, error) { return nil, nil }
 func (m *mockTicketRepo) CountActiveTicketsByAgent(agentID primitive.ObjectID) (int, error) {
 	return 0, nil
 }
+func (m *mockTicketRepo) CountActiveTicketsByAgents(agentIDs []primitive.ObjectID) (map[primitive.ObjectID]int, error) {
+	return make(map[primitive.ObjectID]int), nil
+}
 func (m *mockTicketRepo) FindPriorityByName(name string) (*models.Priority, error) {
 	return nil, errors.New("not found")
 }
@@ -103,6 +106,18 @@ func (m *mockTicketRepo) GetMessagesByTicketID(ticketID primitive.ObjectID) ([]m
 	out := make([]models.DBMessage, len(msgs))
 	copy(out, msgs)
 	return out, nil
+}
+
+func (m *mockTicketRepo) GetMessagesByTicketIDs(ticketIDs []primitive.ObjectID) (map[primitive.ObjectID][]models.DBMessage, error) {
+	grouped := make(map[primitive.ObjectID][]models.DBMessage, len(ticketIDs))
+	for _, id := range ticketIDs {
+		if msgs := m.messages[id]; len(msgs) > 0 {
+			cp := make([]models.DBMessage, len(msgs))
+			copy(cp, msgs)
+			grouped[id] = cp
+		}
+	}
+	return grouped, nil
 }
 
 func (m *mockTicketRepo) InsertAuditLog(log *models.AuditLog) error { return nil }
