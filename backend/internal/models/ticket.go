@@ -7,27 +7,27 @@ import (
 )
 
 type DBTicket struct {
-	ID          primitive.ObjectID  `bson:"_id,omitempty" json:"id"`
-	Title       string              `bson:"title" json:"title"`
-	Body        string              `bson:"body" json:"body"` // Maps to description
-	CreatedBy   primitive.ObjectID  `bson:"created_by" json:"created_by"`
-	AssignedTo  *primitive.ObjectID `bson:"assigned_to" json:"assigned_to,omitempty"` // removed omitempty to enforce null serialization in MongoDB
-	Institution primitive.ObjectID  `bson:"institution" json:"institution"`
-	Attachments []string            `bson:"attachments" json:"attachments"`
-	Tags        []primitive.ObjectID `bson:"tags" json:"tags"`
-	CreatedAt   time.Time           `bson:"created_at" json:"created_at"`
-	UpdatedAt   time.Time           `bson:"updated_at" json:"updated_at"` // required field in JSON schema
-	PriorityID  primitive.ObjectID  `bson:"priority_id" json:"priority_id"`
-	StateID     primitive.ObjectID  `bson:"state_id" json:"state_id"`
-	EditCount   int                 `bson:"edit_count" json:"edit_count"`
-	ClosedAt    *time.Time          `bson:"closed_at,omitempty" json:"closed_at,omitempty"`
-	ResolvedAt  *time.Time          `bson:"resolved_at,omitempty" json:"resolved_at,omitempty"`
-	ReopenedAt  *time.Time          `bson:"reopened_at,omitempty" json:"reopened_at,omitempty"`
-	TransferReason string           `bson:"transfer_reason,omitempty" json:"transfer_reason,omitempty"`
-	CloseRequested   bool                `bson:"close_requested" json:"close_requested"`
-	CloseRequestedBy *primitive.ObjectID `bson:"close_requested_by,omitempty" json:"close_requested_by,omitempty"`
-	CloseRejectedAt  *time.Time          `bson:"close_rejected_at,omitempty" json:"close_rejected_at,omitempty"`
-	ResolvedBy       *primitive.ObjectID `bson:"resolved_by,omitempty" json:"resolved_by,omitempty"`
+	ID               primitive.ObjectID   `bson:"_id,omitempty" json:"id"`
+	Title            string               `bson:"title" json:"title"`
+	Body             string               `bson:"body" json:"body"`
+	CreatedBy        primitive.ObjectID   `bson:"created_by" json:"created_by"`
+	AssignedTo       *primitive.ObjectID  `bson:"assigned_to" json:"assigned_to,omitempty"`
+	Institution      primitive.ObjectID   `bson:"institution" json:"institution"`
+	Attachments      []string             `bson:"attachments" json:"attachments"`
+	Tags             []primitive.ObjectID `bson:"tags" json:"tags"`
+	CreatedAt        time.Time            `bson:"created_at" json:"created_at"`
+	UpdatedAt        time.Time            `bson:"updated_at" json:"updated_at"`
+	PriorityID       primitive.ObjectID   `bson:"priority_id" json:"priority_id"`
+	StateID          primitive.ObjectID   `bson:"state_id" json:"state_id"`
+	EditCount        int                  `bson:"edit_count" json:"edit_count"`
+	ClosedAt         *time.Time           `bson:"closed_at,omitempty" json:"closed_at,omitempty"`
+	ResolvedAt       *time.Time           `bson:"resolved_at,omitempty" json:"resolved_at,omitempty"`
+	ReopenedAt       *time.Time           `bson:"reopened_at,omitempty" json:"reopened_at,omitempty"`
+	TransferReason   string               `bson:"transfer_reason,omitempty" json:"transfer_reason,omitempty"`
+	CloseRequested   bool                 `bson:"close_requested" json:"close_requested"`
+	CloseRequestedBy *primitive.ObjectID  `bson:"close_requested_by,omitempty" json:"close_requested_by,omitempty"`
+	CloseRejectedAt  *time.Time           `bson:"close_rejected_at,omitempty" json:"close_rejected_at,omitempty"`
+	ResolvedBy       *primitive.ObjectID  `bson:"resolved_by,omitempty" json:"resolved_by,omitempty"`
 }
 
 type DBMessage struct {
