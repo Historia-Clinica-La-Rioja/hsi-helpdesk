@@ -137,7 +137,7 @@ import { AgentSummary, TagOption } from '../../../../../core/services/ticket.ser
               (click)="onConfirm()"
             >
               <span class="material-icons">trending_flat</span>
-              Transferir
+              {{ isTransferring() ? 'Transfiriendo...' : 'Transferir' }}
             </button>
           </div>
         </div>
@@ -506,6 +506,9 @@ import { AgentSummary, TagOption } from '../../../../../core/services/ticket.ser
 export class TransferTicketModalComponent {
   agents = input.required<AgentSummary[]>();
   systemTags = input<TagOption[]>([]);
+  currentUserId = input<string>('');
+  assignedAgentId = input<string>('');
+  isTransferring = input<boolean>(false);
 
   close = output<void>();
   confirm = output<{ agentId: string; reason: string }>();
@@ -531,8 +534,14 @@ export class TransferTicketModalComponent {
     const query = this.searchQuery().toLowerCase().trim();
     const specFilter = this.selectedSpecialization();
     const statusFilter = this.onlineStatusFilter();
+    const currentId = this.currentUserId();
+    const assignedId = this.assignedAgentId();
 
     return this.agents().filter(agent => {
+      if ((currentId && agent.id === currentId) || (assignedId && agent.id === assignedId)) {
+        return false;
+      }
+
       const name = `${agent.first_name} ${agent.last_name}`.toLowerCase();
       const spec = (agent.specialization || '').toLowerCase();
       const matchesSearch = !query || name.includes(query) || spec.includes(query);
@@ -559,8 +568,14 @@ export class TransferTicketModalComponent {
   });
 
   isTransferDisabled = computed(() => {
+    if (this.isTransferring()) return true;
     const agentId = this.selectedAgentId();
-    if (!agentId || this.reason().trim().length < 4) return true;
+    const currentId = this.currentUserId();
+    const assignedId = this.assignedAgentId();
+    if (!agentId || (currentId && agentId === currentId) || (assignedId && agentId === assignedId)) {
+      return true;
+    }
+    if (this.reason().trim().length < 4) return true;
     const agent = this.agents().find(a => a.id === agentId);
     return !agent || !agent.is_active;
   });
@@ -570,7 +585,11 @@ export class TransferTicketModalComponent {
   }
 
   selectAgent(agent: AgentSummary): void {
-    if (!agent.is_active) return;
+    const currentId = this.currentUserId();
+    const assignedId = this.assignedAgentId();
+    if (!agent.is_active || (currentId && agent.id === currentId) || (assignedId && agent.id === assignedId)) {
+      return;
+    }
     this.selectedAgentId.set(agent.id);
   }
 

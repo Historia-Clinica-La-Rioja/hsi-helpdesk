@@ -32,6 +32,7 @@ export interface Ticket {
   transfer_reason?: string;
   close_requested?: boolean;
   close_requested_by?: string;
+  close_rejected_at?: Date;
   resolved_by?: string;
   creator_name?: string;
   creator_email?: string;
@@ -306,6 +307,7 @@ export class TicketService {
       closed_at: this.parseDate(raw.closed_at),
       resolved_at: this.parseDate(raw.resolved_at),
       reopened_at: this.parseDate(raw.reopened_at),
+      close_rejected_at: this.parseDate(raw.close_rejected_at),
       messages: Array.isArray(raw.messages)
         ? raw.messages.map((m: any) => this.normalizeMessage(m))
         : []

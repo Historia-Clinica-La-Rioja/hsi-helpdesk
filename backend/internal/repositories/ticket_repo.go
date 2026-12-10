@@ -135,6 +135,7 @@ func (r *ticketRepository) Update(ticket *models.DBTicket) error {
 		"transfer_reason":    ticket.TransferReason,
 		"close_requested":    ticket.CloseRequested,
 		"close_requested_by": ticket.CloseRequestedBy,
+		"close_rejected_at":  ticket.CloseRejectedAt,
 		"resolved_by":        ticket.ResolvedBy,
 	}}
 

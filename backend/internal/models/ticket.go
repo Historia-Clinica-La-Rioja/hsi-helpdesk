@@ -26,6 +26,7 @@ type DBTicket struct {
 	TransferReason   string               `bson:"transfer_reason,omitempty" json:"transfer_reason,omitempty"`
 	CloseRequested   bool                 `bson:"close_requested" json:"close_requested"`
 	CloseRequestedBy *primitive.ObjectID  `bson:"close_requested_by,omitempty" json:"close_requested_by,omitempty"`
+	CloseRejectedAt  *time.Time           `bson:"close_rejected_at,omitempty" json:"close_rejected_at,omitempty"`
 	ResolvedBy       *primitive.ObjectID  `bson:"resolved_by,omitempty" json:"resolved_by,omitempty"`
 }
 
@@ -82,6 +83,7 @@ type APITicket struct {
 	TransferReason   string       `json:"transfer_reason,omitempty"`
 	CloseRequested   bool         `json:"close_requested"`
 	CloseRequestedBy string       `json:"close_requested_by,omitempty"`
+	CloseRejectedAt  *time.Time   `json:"close_rejected_at,omitempty"`
 	ResolvedBy       string       `json:"resolved_by,omitempty"`
 	CreatorName      string       `json:"creator_name,omitempty"`
 	CreatorEmail     string       `json:"creator_email,omitempty"`

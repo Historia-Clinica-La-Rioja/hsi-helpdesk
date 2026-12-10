@@ -614,7 +614,8 @@ const PRIORITY_WEIGHTS: Record<string, number> = {
                         (change)="onAgentChangePriority(ticket.id, $event)"
                         class="priority-select-agent"
                         [ngClass]="getPriorityClass(ticket.priority)"
-                        [disabled]="!!(ticket.assigned_to && ticket.assigned_to !== currentUserId())"
+                        [disabled]="ticket.status === 'resuelto' || !!(ticket.assigned_to && ticket.assigned_to !== currentUserId())"
+                        [title]="ticket.status === 'resuelto' ? 'No se puede cambiar la prioridad de un ticket resuelto hasta que sea reabierto' : (ticket.assigned_to && ticket.assigned_to !== currentUserId() ? 'Solo el agente asignado puede cambiar la prioridad' : 'Cambiar prioridad')"
                       >
                         <option value="Baja">Baja</option>
                         <option value="Media">Media</option>
@@ -711,12 +712,20 @@ const PRIORITY_WEIGHTS: Record<string, number> = {
                             <button
                               type="button"
                               class="resolve-action-btn"
-                              [disabled]="!hasAgentResponse(ticket) || ticket.close_requested"
+                              [disabled]="!hasAgentCommented(ticket) || ticket.close_requested || getCloseCooldownSeconds(ticket) > 0"
                               (click)="openResolveConfirmation(ticket.id)"
-                              [title]="!hasAgentResponse(ticket) ? 'Debes responder al ticket al menos una vez antes de poder proponer su resolución' : (ticket.close_requested ? 'Ya has solicitado el cierre del ticket' : 'Resolver Ticket')"
+                              [title]="getResolveButtonTooltip(ticket)"
                             >
-                              <span class="material-icons icon-md">task_alt</span>
-                              {{ ticket.close_requested ? 'Esperando Usuario' : 'Resolver Ticket' }}
+                              <span class="material-icons icon-md">
+                                {{ getCloseCooldownSeconds(ticket) > 0 ? 'hourglass_top' : 'task_alt' }}
+                              </span>
+                              @if (ticket.close_requested) {
+                                Esperando Usuario
+                              } @else if (getCloseCooldownSeconds(ticket) > 0) {
+                                Reintentar en {{ formatCooldown(getCloseCooldownSeconds(ticket)) }}
+                              } @else {
+                                Resolver Ticket
+                              }
                             </button>
                           } @else {
                             <div class="ticket-resolved-badge-large">
@@ -729,7 +738,13 @@ const PRIORITY_WEIGHTS: Record<string, number> = {
                         <div class="separator-v"></div>
 
                         <div class="status-buttons-group">
-                          <button type="button" class="transfer-action-btn" (click)="openTransferModal(ticket)">
+                          <button
+                            type="button"
+                            class="transfer-action-btn"
+                            [disabled]="ticket.status === 'resuelto'"
+                            [title]="ticket.status === 'resuelto' ? 'No se puede transferir un ticket resuelto hasta que sea reabierto' : 'Transferir Ticket'"
+                            (click)="openTransferModal(ticket)"
+                          >
                             <span class="material-icons icon-md">swap_horiz</span>
                             Transferir Ticket
                           </button>
@@ -840,7 +855,7 @@ const PRIORITY_WEIGHTS: Record<string, number> = {
                     <textarea
                       [(ngModel)]="newCommentText"
                       name="newCommentText"
-                      [placeholder]="isUserRole() ? 'Escribí un comentario o respuesta para el equipo de soporte...' : 'Escribí una respuesta o comentario para el usuario...'"
+                      [placeholder]="ticket.status === 'resuelto' ? 'Escribí un comentario para reabrir este ticket...' : (isUserRole() ? 'Escribí un comentario o respuesta para el equipo de soporte...' : 'Escribí una respuesta o comentario para el usuario...')"
                       required
                     ></textarea>
                     <div class="comment-actions-row">
@@ -883,6 +898,9 @@ const PRIORITY_WEIGHTS: Record<string, number> = {
         <app-transfer-ticket-modal
           [agents]="agentsList()"
           [systemTags]="systemTags()"
+          [currentUserId]="currentUserId()"
+          [assignedAgentId]="ticketToTransfer()?.assigned_to || ''"
+          [isTransferring]="isTransferring()"
           (close)="closeTransferModal()"
           (confirm)="onConfirmTransfer($event)"
         ></app-transfer-ticket-modal>
@@ -1909,7 +1927,8 @@ const PRIORITY_WEIGHTS: Record<string, number> = {
       gap: 6px;
       transition: background-color 0.2s, transform 0.1s;
     }
-    .transfer-action-btn:hover { background-color: #0277BD; }
+    .transfer-action-btn:hover:not(:disabled) { background-color: #0277BD; }
+    .transfer-action-btn:disabled { opacity: 0.55; cursor: not-allowed; }
 
     /* Agent Stats & Tabs */
     .agent-stats-row {
@@ -2309,6 +2328,8 @@ export class TicketsTabComponent implements OnInit {
   showKbPopup = signal(false);
   showTransferModal = signal(false);
   ticketToTransfer = signal<Ticket | null>(null);
+  isTransferring = signal(false);
+  nowTick = signal<number>(Date.now());
   showResolveConfirmModal = signal(false);
   ticketToResolveId = signal('');
   showPriorityConfirmModal = signal(false);
@@ -2524,6 +2545,14 @@ export class TicketsTabComponent implements OnInit {
     interval(3000)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe(() => this.recargarMensajesSilencioso());
+
+    interval(1000)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe(() => {
+        if (this.innerViewMode() === 'detail' && this.selectedTicket()?.close_rejected_at) {
+          this.nowTick.set(Date.now());
+        }
+      });
   }
 
   // --- Polling & Catalogs ---
@@ -2540,14 +2569,22 @@ export class TicketsTabComponent implements OnInit {
           next: updated => {
             const currentCount = sel.messages?.length || 0;
             const nextCount = updated.messages?.length || 0;
+            const prevRejectedAt = sel.close_rejected_at ? new Date(sel.close_rejected_at).getTime() : 0;
+            const nextRejectedAt = updated.close_rejected_at ? new Date(updated.close_rejected_at).getTime() : 0;
+            const prevReopenedAt = sel.reopened_at ? new Date(sel.reopened_at).getTime() : 0;
+            const nextReopenedAt = updated.reopened_at ? new Date(updated.reopened_at).getTime() : 0;
+
             const hasChanges =
               nextCount !== currentCount ||
               updated.status !== sel.status ||
               updated.priority !== sel.priority ||
               updated.assigned_to !== sel.assigned_to ||
-              updated.close_requested !== sel.close_requested;
+              updated.close_requested !== sel.close_requested ||
+              prevRejectedAt !== nextRejectedAt ||
+              prevReopenedAt !== nextReopenedAt;
 
             if (hasChanges) {
+              this.nowTick.set(Date.now());
               this.selectedTicket.set(updated);
               const lastMsgTime =
                 updated.messages && updated.messages.length > 0
@@ -2752,6 +2789,7 @@ export class TicketsTabComponent implements OnInit {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: fullTicket => {
+          this.nowTick.set(Date.now());
           this.selectedTicket.set(fullTicket);
           this.setViewMode('detail');
           this.ticketSelected.emit(fullTicket);
@@ -2788,6 +2826,55 @@ export class TicketsTabComponent implements OnInit {
     return (ticket.messages || []).some(
       m => m.role === 'agent' || m.role === 'admin' || m.role === 'owner'
     );
+  }
+
+  hasAgentCommented(ticket: Ticket): boolean {
+    if (!ticket || !ticket.messages) return false;
+    const reopenedAtMs = ticket.reopened_at ? new Date(ticket.reopened_at).getTime() : null;
+    return ticket.messages.some(m => {
+      const isAgentRole = m.role === 'agent' || m.role === 'admin' || m.role === 'owner';
+      if (!isAgentRole) return false;
+      if (reopenedAtMs !== null) {
+        return new Date(m.created_at).getTime() > reopenedAtMs;
+      }
+      return true;
+    });
+  }
+
+  getCloseCooldownSeconds(ticket: Ticket): number {
+    if (!ticket?.close_rejected_at) return 0;
+    const rejectedAtMs = new Date(ticket.close_rejected_at).getTime();
+
+    if (ticket.messages?.some(m => m.role === 'user' && new Date(m.created_at).getTime() > rejectedAtMs)) {
+      return 0;
+    }
+
+    const totalCooldownMs = 5 * 60 * 1000;
+    const remainingMs = totalCooldownMs - (this.nowTick() - rejectedAtMs);
+    if (remainingMs <= 0) return 0;
+    return Math.min(300, Math.ceil(remainingMs / 1000));
+  }
+
+  formatCooldown(totalSeconds: number): string {
+    const mins = Math.floor(totalSeconds / 60);
+    const secs = totalSeconds % 60;
+    return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  }
+
+  getResolveButtonTooltip(ticket: Ticket): string {
+    if (!this.hasAgentCommented(ticket)) {
+      return ticket.reopened_at
+        ? 'Debes interactuar al menos una vez con el usuario luego de reabrir el ticket antes de poder solicitar su resolución'
+        : 'Debes responder al ticket al menos una vez antes de poder proponer su resolución';
+    }
+    if (ticket.close_requested) {
+      return 'Ya has solicitado el cierre del ticket';
+    }
+    const cooldown = this.getCloseCooldownSeconds(ticket);
+    if (cooldown > 0) {
+      return `El usuario rechazó la solicitud. Podrás reintentar en ${this.formatCooldown(cooldown)} o cuando el usuario envíe una respuesta.`;
+    }
+    return 'Resolver Ticket';
   }
 
   onEditStart(): void {
@@ -2838,6 +2925,7 @@ export class TicketsTabComponent implements OnInit {
             .pipe(takeUntilDestroyed(this.destroyRef))
             .subscribe({
               next: updated => {
+                this.nowTick.set(Date.now());
                 this.selectedTicket.set(updated);
                 this.isSendingComment.set(false);
               },
@@ -2861,6 +2949,7 @@ export class TicketsTabComponent implements OnInit {
   // --- Support Actions (Transfer, Resolve, Priority, Close) ---
 
   openTransferModal(ticket: Ticket): void {
+    if (ticket.status === 'resuelto') return;
     this.ticketToTransfer.set(ticket);
     this.showTransferModal.set(true);
   }
@@ -2871,23 +2960,34 @@ export class TicketsTabComponent implements OnInit {
   }
 
   onConfirmTransfer(payload: { agentId: string; reason: string }): void {
-    const ticketId = this.ticketToTransfer()?.id;
-    if (!ticketId) return;
+    if (this.isTransferring()) return;
 
+    const ticket = this.ticketToTransfer();
+    if (!ticket || ticket.status === 'resuelto' || payload.agentId === this.currentUserId()) return;
+
+    this.isTransferring.set(true);
     this.ticketService
-      .assignTicket(ticketId, payload.agentId, payload.reason)
+      .assignTicket(ticket.id, payload.agentId, payload.reason)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: updated => {
+          this.isTransferring.set(false);
           this.selectedTicket.set(updated);
           this.closeTransferModal();
           this.showTransferSuccess.set(true);
         },
-        error: err => console.error('Error transferring ticket:', err)
+        error: err => {
+          console.error('Error transferring ticket:', err);
+          this.isTransferring.set(false);
+          alert('No se pudo transferir el ticket: ' + (err.error?.error || err.message));
+        }
       });
   }
 
   openResolveConfirmation(ticketId: string): void {
+    const ticket = this.selectedTicket();
+    if (!ticket || ticket.status === 'resuelto' || ticket.close_requested) return;
+    if (!this.hasAgentCommented(ticket) || this.getCloseCooldownSeconds(ticket) > 0) return;
     this.ticketToResolveId.set(ticketId);
     this.showResolveConfirmModal.set(true);
   }
@@ -2906,8 +3006,14 @@ export class TicketsTabComponent implements OnInit {
       .updateTicketStatus(id, 'resuelto')
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: updated => this.selectedTicket.set(updated),
-        error: err => console.error('Error changing ticket status:', err)
+        next: updated => {
+          this.nowTick.set(Date.now());
+          this.selectedTicket.set(updated);
+        },
+        error: err => {
+          console.error('Error changing ticket status:', err);
+          alert(err.error?.error || 'No se pudo actualizar el estado del ticket');
+        }
       });
   }
 
@@ -2926,7 +3032,10 @@ export class TicketsTabComponent implements OnInit {
       .rejectClose(ticketId)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: updated => this.selectedTicket.set(updated),
+        next: updated => {
+          this.nowTick.set(Date.now());
+          this.selectedTicket.set(updated);
+        },
         error: err => console.error('Error rejecting ticket resolution:', err)
       });
   }
@@ -2935,7 +3044,14 @@ export class TicketsTabComponent implements OnInit {
     const selectEl = event.target as HTMLSelectElement;
     if (!selectEl) return;
     const newPriority = selectEl.value;
-    const oldPriority = this.selectedTicket()?.priority || 'Media';
+    const currentTicket = this.selectedTicket();
+    const oldPriority = currentTicket?.priority || 'Media';
+
+    if (currentTicket?.status === 'resuelto') {
+      selectEl.value = oldPriority;
+      return;
+    }
+
     if (newPriority === oldPriority) return;
 
     this.pendingPriorityChange.set({ ticketId, newPriority, selectEl });
@@ -2954,6 +3070,11 @@ export class TicketsTabComponent implements OnInit {
   confirmPriorityChange(): void {
     const pending = this.pendingPriorityChange();
     if (!pending) return;
+
+    if (this.selectedTicket()?.status === 'resuelto') {
+      this.closePriorityConfirmModal();
+      return;
+    }
 
     this.showPriorityConfirmModal.set(false);
     this.ticketService
