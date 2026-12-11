@@ -2,6 +2,7 @@ import {
   Component,
   Output,
   EventEmitter,
+  HostListener,
   inject,
   signal,
   computed,
@@ -344,28 +345,28 @@ const PRIORITY_WEIGHTS: Record<string, number> = {
           }
 
           @if (!isUserRole() && innerViewMode() !== 'archived') {
-            <div class="agent-stats-row">
-              <div class="stat-card total" (click)="setStatusFilter('todos')">
+      <div class="agent-stats-row">
+              <div class="stat-card total" [class.active]="selectedStatusFilter() === 'todos'" (click)="setStatusFilter('todos')">
                 <span class="stat-label">Total</span>
                 <span class="stat-value">{{ statsTotal() }}</span>
               </div>
-              <div class="stat-card abiertos" (click)="setStatusFilter('abierto')">
+              <div class="stat-card abiertos" [class.active]="selectedStatusFilter() === 'abierto'" (click)="setStatusFilter('abierto')">
                 <span class="stat-label">Abiertos</span>
                 <span class="stat-value">{{ statsAbiertos() }}</span>
               </div>
-              <div class="stat-card progreso" (click)="setStatusFilter('en_progreso')">
+              <div class="stat-card progreso" [class.active]="selectedStatusFilter() === 'en_progreso'" (click)="setStatusFilter('en_progreso')">
                 <span class="stat-label">En progreso</span>
                 <span class="stat-value">{{ statsProgreso() }}</span>
               </div>
-              <div class="stat-card reabiertos" (click)="setStatusFilter('reabierto')">
+              <div class="stat-card reabiertos" [class.active]="selectedStatusFilter() === 'reabierto'" (click)="setStatusFilter('reabierto')">
                 <span class="stat-label">Reabiertos</span>
                 <span class="stat-value">{{ statsReabiertos() }}</span>
               </div>
-              <div class="stat-card transferidos" (click)="setStatusFilter('transferido')">
+              <div class="stat-card transferidos" [class.active]="selectedStatusFilter() === 'transferido'" (click)="setStatusFilter('transferido')">
                 <span class="stat-label">Transferidos</span>
                 <span class="stat-value">{{ statsTransferidos() }}</span>
               </div>
-              <div class="stat-card resueltos" (click)="setStatusFilter('resuelto')">
+              <div class="stat-card resueltos" [class.active]="selectedStatusFilter() === 'resuelto'" (click)="setStatusFilter('resuelto')">
                 <span class="stat-label">Resueltos</span>
                 <span class="stat-value">{{ statsResueltos() }}</span>
               </div>
@@ -384,25 +385,62 @@ const PRIORITY_WEIGHTS: Record<string, number> = {
 
               <span class="material-icons funnel-icon">filter_alt</span>
 
-              <div class="agent-tabs">
-                <button class="agent-tab-btn" [class.active]="selectedStatusFilter() === 'todos'" (click)="setStatusFilter('todos')">
-                  Todos
+              <div class="institution-filter-dropdown">
+                <button
+                  type="button"
+                  class="institution-filter-btn"
+                  [class.active]="selectedInstitutions().length > 0"
+                  (click)="toggleInstitutionDropdown()"
+                >
+                  <span class="material-icons icon-md">local_hospital</span>
+                  <span class="institution-btn-label">
+                    @if (selectedInstitutions().length === 0) {
+                      Instituciones / CAPS
+                    } @else if (selectedInstitutions().length === 1) {
+                      {{ selectedInstitutions()[0] }}
+                    } @else {
+                      Instituciones ({{ selectedInstitutions().length }})
+                    }
+                  </span>
+                  <span class="material-icons icon-md">
+                    {{ showInstitutionDropdown() ? 'expand_less' : 'expand_more' }}
+                  </span>
                 </button>
-                <button class="agent-tab-btn" [class.active]="selectedStatusFilter() === 'abierto'" (click)="setStatusFilter('abierto')">
-                  Abierto
-                </button>
-                <button class="agent-tab-btn" [class.active]="selectedStatusFilter() === 'en_progreso'" (click)="setStatusFilter('en_progreso')">
-                  En progreso
-                </button>
-                <button class="agent-tab-btn" [class.active]="selectedStatusFilter() === 'reabierto'" (click)="setStatusFilter('reabierto')">
-                  Reabierto
-                </button>
-                <button class="agent-tab-btn" [class.active]="selectedStatusFilter() === 'transferido'" (click)="setStatusFilter('transferido')">
-                  Transferido
-                </button>
-                <button class="agent-tab-btn" [class.active]="selectedStatusFilter() === 'resuelto'" (click)="setStatusFilter('resuelto')">
-                  Resuelto
-                </button>
+
+                @if (showInstitutionDropdown()) {
+                  <div class="institution-dropdown-panel">
+                    <div class="institution-dropdown-header">
+                      <span class="dropdown-title">Filtrar Institución</span>
+                      <div class="dropdown-quick-actions">
+                        <button type="button" class="quick-filter-link" (click)="toggleOnlyCaps()">
+                          {{ areOnlyCapsSelected() ? 'Quitar CAPS' : 'Solo CAPS' }}
+                        </button>
+                        @if (selectedInstitutions().length > 0) {
+                          <button type="button" class="quick-filter-link clear" (click)="clearInstitutionFilter()">
+                            Limpiar
+                          </button>
+                        }
+                      </div>
+                    </div>
+<div class="institution-checkbox-list">
+                      @for (inst of availableInstitutionsForFilter(); track inst.name) {
+                        <label class="institution-checkbox-item">
+                          <input
+                            type="checkbox"
+                            [checked]="isInstitutionSelected(inst.name)"
+                            (change)="toggleInstitutionFilter(inst.name)"
+                          />
+                          <span class="inst-label-text" [title]="inst.name">{{ inst.name }}</span>
+                          @if (inst.count > 0) {
+                            <span class="inst-ticket-count">{{ inst.count }}</span>
+                          }
+                        </label>
+                      } @empty {
+                        <div class="institution-empty">No hay instituciones cargadas.</div>
+                      }
+                    </div>
+                  </div>
+                }
               </div>
             </div>
           }
@@ -434,7 +472,10 @@ const PRIORITY_WEIGHTS: Record<string, number> = {
                         <span class="user-display-name">
                           {{ isUserRole() ? ticket.title : getTicketUserFirstName(ticket.user_id) }}
                         </span>
-                        <span class="institution-name-card">{{ ticket.institution }}</span>
+                        <span class="institution-name-card" title="Institución / CAPS de origen">
+                          <span class="material-icons icon-xs">local_hospital</span>
+                          {{ ticket.institution }}
+                        </span>
                         <span class="separator-dot">•</span>
                         <span class="card-priority-dot-indicator" [ngClass]="getPriorityClass(ticket.priority)">
                           <span class="priority-bullet">•</span>
@@ -603,7 +644,7 @@ const PRIORITY_WEIGHTS: Record<string, number> = {
               @if (!isEditing()) {
                 <div class="detail-info-row">
                   <div class="info-block">
-                    <span class="info-label">Institución</span>
+                    <span class="info-label">Institución / CAPS</span>
                     <span class="info-value">{{ ticket.institution }}</span>
                   </div>
                   <div class="info-block">
@@ -1355,7 +1396,19 @@ const PRIORITY_WEIGHTS: Record<string, number> = {
       color: var(--color-text-primary);
       margin-right: 4px;
     }
-    .institution-name-card, .card-date-timestamp { font-weight: 500; }
+    .institution-name-card {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-weight: 600;
+      font-size: 11.5px;
+      color: #00695C;
+      background-color: #E0F2F1;
+      border: 1px solid #B2DFDB;
+      padding: 2px 8px;
+      border-radius: 12px;
+    }
+    .card-date-timestamp { font-weight: 500; }
     .separator-dot { color: var(--color-border); margin: 0 2px; }
 
     .archive-action-btn {
@@ -1958,31 +2011,153 @@ const PRIORITY_WEIGHTS: Record<string, number> = {
     .stat-card.reabiertos .stat-value { color: #C2185B; }
     .stat-card.transferidos .stat-value { color: #1565C0; }
     .stat-card.resueltos .stat-value { color: #455A64; }
+    
+    .stat-card.active {
+      border-color: var(--color-accent-teal);
+      background-color: #F4FBF9;
+      box-shadow: 0 4px 10px rgba(0, 105, 92, 0.1);
+  }
 
     .agent-tabs-container {
       display: flex;
       align-items: center;
-      gap: 16px;
+      flex-wrap: wrap;
+      gap: 12px;
       margin-bottom: 16px;
       padding: 0 4px;
       width: 100%;
     }
     .funnel-icon { color: #90A4AE; font-size: 20px; flex-shrink: 0; margin-left: 4px; }
-    .agent-tabs { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-    .agent-tab-btn {
-      padding: 6px 16px;
+
+    /* Institution / CAPS Dropdown Filter */
+    .institution-filter-dropdown {
+      position: relative;
+      flex-shrink: 0;
+    }
+    .institution-filter-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 14px;
       border: 1px solid #E0E0E0;
       background: white;
       font-family: var(--font-body);
       font-size: 13px;
       font-weight: 500;
-      color: #546E7A;
+      color: #37474F;
       cursor: pointer;
       border-radius: 20px;
       transition: all 0.2s ease;
+      max-width: 240px;
     }
-    .agent-tab-btn:hover { border-color: #B0BEC5; color: #37474F; background-color: #F5F7F8; }
-    .agent-tab-btn.active { background-color: #2C2A38; color: white; border-color: #2C2A38; font-weight: 600; }
+    .institution-btn-label {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .institution-filter-btn:hover {
+      border-color: var(--color-accent-teal);
+      background-color: #F5F7F8;
+    }
+    .institution-filter-btn.active {
+      background-color: #E0F2F1;
+      border-color: var(--color-accent-teal);
+      color: #00695C;
+      font-weight: 600;
+    }
+    .institution-dropdown-panel {
+      position: absolute;
+      top: calc(100% + 8px);
+      left: 0;
+      width: 320px;
+      background: #ffffff;
+      border: 1px solid var(--color-border);
+      border-radius: 12px;
+      box-shadow: 0 10px 28px rgba(38, 55, 78, 0.14);
+      z-index: 200;
+      overflow: hidden;
+    }
+    .institution-dropdown-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--color-border);
+      background-color: var(--color-bg-secondary);
+      gap: 8px;
+    }
+    .dropdown-title {
+      font-family: var(--font-heading);
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--color-text-primary);
+    }
+    .dropdown-quick-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .quick-filter-link {
+      background: none;
+      border: none;
+      padding: 0;
+      font-family: var(--font-body);
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--color-accent-teal);
+      cursor: pointer;
+    }
+    .quick-filter-link:hover { text-decoration: underline; }
+    .quick-filter-link.clear { color: var(--color-error); }
+    .institution-checkbox-list {
+      max-height: 260px;
+      overflow-y: auto;
+      padding: 6px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .institution-checkbox-item {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      cursor: pointer;
+      font-family: var(--font-body);
+      font-size: 13px;
+      color: var(--color-text-primary);
+      transition: background-color 0.15s ease;
+    }
+    .institution-checkbox-item:hover { background-color: var(--color-bg-secondary); }
+    .institution-checkbox-item input[type='checkbox'] {
+      width: 15px;
+      height: 15px;
+      accent-color: var(--color-accent-teal);
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .inst-label-text {
+      flex: 1;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .inst-ticket-count {
+      font-size: 11px;
+      font-weight: 700;
+      background-color: #EDF8F6;
+      color: #00695C;
+      padding: 2px 7px;
+      border-radius: 10px;
+      flex-shrink: 0;
+    }
+    .institution-empty {
+      padding: 16px;
+      text-align: center;
+      font-size: 13px;
+      color: var(--color-text-muted);
+    }
 
     .agent-search-bar {
       display: flex;
@@ -2320,6 +2495,8 @@ export class TicketsTabComponent implements OnInit {
   lastSeenMessageTimes = signal<Record<string, string>>({});
   selectedStatusFilter = signal<StatusFilter>('todos');
   searchQuery = signal('');
+  showInstitutionDropdown = signal(false);
+  selectedInstitutions = signal<string[]>([]);
   userSort = signal<UserSortOption>('recent');
   userStatusFilter = signal<'all' | 'no_response' | 'in_progress' | 'open' | 'resolved'>('all');
   userTagFilter = signal<string>('all');
@@ -2371,12 +2548,47 @@ export class TicketsTabComponent implements OnInit {
     });
   });
 
-  statsTotal = computed(() => this.activeTickets().length);
-  statsAbiertos = computed(() => this.activeTickets().filter(t => t.status === 'abierto' && !t.assigned_to).length);
-  statsProgreso = computed(() => this.activeTickets().filter(t => t.status === 'en_progreso' && t.assigned_to === this.currentUserId()).length);
-  statsReabiertos = computed(() => this.activeTickets().filter(t => t.status === 'reabierto' && t.assigned_to === this.currentUserId()).length);
-  statsTransferidos = computed(() => this.activeTickets().filter(t => t.status === 'transferido' && t.assigned_to === this.currentUserId()).length);
-  statsResueltos = computed(() => this.activeTickets().filter(t => t.status === 'resuelto' && t.assigned_to === this.currentUserId()).length);
+  availableInstitutionsForFilter = computed(() => {
+    const counts = new Map<string, { name: string; count: number }>();
+
+    for (const inst of this.institutions()) {
+      const key = this.cleanTagName(inst.name);
+      if (key && !counts.has(key)) {
+        counts.set(key, { name: inst.name, count: 0 });
+      }
+    }
+
+    for (const t of this.activeTickets()) {
+      const key = this.cleanTagName(t.institution);
+      if (!key) continue;
+      const existing = counts.get(key);
+      if (existing) {
+        existing.count++;
+      } else {
+        counts.set(key, { name: t.institution, count: 1 });
+      }
+    }
+
+    return Array.from(counts.values()).sort((a, b) => {
+      if (b.count !== a.count) return b.count - a.count;
+      return a.name.localeCompare(b.name, 'es');
+    });
+  });
+
+  agentBaseTickets = computed(() => {
+    const base = this.activeTickets();
+    const selected = this.selectedInstitutions();
+    if (selected.length === 0) return base;
+    const selectedKeys = new Set(selected.map(name => this.cleanTagName(name)));
+    return base.filter(t => selectedKeys.has(this.cleanTagName(t.institution)));
+  });
+
+  statsTotal = computed(() => this.agentBaseTickets().length);
+  statsAbiertos = computed(() => this.agentBaseTickets().filter(t => t.status === 'abierto' && !t.assigned_to).length);
+  statsProgreso = computed(() => this.agentBaseTickets().filter(t => t.status === 'en_progreso' && t.assigned_to === this.currentUserId()).length);
+  statsReabiertos = computed(() => this.agentBaseTickets().filter(t => t.status === 'reabierto' && t.assigned_to === this.currentUserId()).length);
+  statsTransferidos = computed(() => this.agentBaseTickets().filter(t => t.status === 'transferido' && t.assigned_to === this.currentUserId()).length);
+  statsResueltos = computed(() => this.agentBaseTickets().filter(t => t.status === 'resuelto' && t.assigned_to === this.currentUserId()).length);
 
   userTags = computed(() => {
     if (!this.isUserRole()) return [];
@@ -2441,10 +2653,11 @@ export class TicketsTabComponent implements OnInit {
       return [...archived].sort((a, b) => b.updated_at.getTime() - a.updated_at.getTime());
     }
 
-    let filtered = this.activeTickets();
     if (isUser) {
-      return this.filterAndSortUserTickets(filtered, query, true);
+      return this.filterAndSortUserTickets(this.activeTickets(), query, true);
     }
+
+    let filtered = this.agentBaseTickets();
 
     if (filter === 'abierto') {
       filtered = filtered.filter(t => t.status === 'abierto' && !t.assigned_to);
@@ -2491,6 +2704,8 @@ export class TicketsTabComponent implements OnInit {
       this.initLastSeenTimes(currentUser.id);
       this.initReadTickets(currentUser.id);
       this.initArchivedTickets(currentUser.id, currentUser.username);
+      this.initInstitutionFilter(currentUser.id);
+
     });
 
     effect(() => {
@@ -2658,7 +2873,59 @@ export class TicketsTabComponent implements OnInit {
 
   // --- Navigation & Filters ---
 
+  @HostListener('document:click', ['$event'])
+  onDocumentClick(event: MouseEvent): void {
+    if (!this.showInstitutionDropdown()) return;
+    const target = event.target as HTMLElement | null;
+    if (target && !target.closest('.institution-filter-dropdown')) {
+      this.showInstitutionDropdown.set(false);
+    }
+  }
+
+  toggleInstitutionDropdown(): void {
+    this.showInstitutionDropdown.update(open => !open);
+  }
+
+  isInstitutionSelected(name: string): boolean {
+    const key = this.cleanTagName(name);
+    return this.selectedInstitutions().some(s => this.cleanTagName(s) === key);
+  }
+
+  toggleInstitutionFilter(name: string): void {
+    const key = this.cleanTagName(name);
+    const current = this.selectedInstitutions();
+    const updated = current.some(s => this.cleanTagName(s) === key)
+      ? current.filter(s => this.cleanTagName(s) !== key)
+      : [...current, name];
+    this.saveInstitutionFilter(updated);
+  }
+
+  clearInstitutionFilter(): void {
+    this.saveInstitutionFilter([]);
+  }
+
+  areOnlyCapsSelected(): boolean {
+    const capsNames = this.availableInstitutionsForFilter()
+      .filter(i => this.isCapsInstitution(i.name))
+      .map(i => this.cleanTagName(i.name));
+    if (capsNames.length === 0) return false;
+    const selectedKeys = this.selectedInstitutions().map(s => this.cleanTagName(s));
+    return selectedKeys.length === capsNames.length && capsNames.every(k => selectedKeys.includes(k));
+  }
+
+  toggleOnlyCaps(): void {
+    if (this.areOnlyCapsSelected()) {
+      this.saveInstitutionFilter([]);
+      return;
+    }
+    const capsNames = this.availableInstitutionsForFilter()
+      .filter(i => this.isCapsInstitution(i.name))
+      .map(i => i.name);
+    this.saveInstitutionFilter(capsNames);
+  }
+
   setViewMode(mode: ViewMode): void {
+    this.showInstitutionDropdown.set(false);
     if (mode === 'list' || mode === 'archived') {
       this.previousListMode.set(mode);
     }
@@ -3249,6 +3516,24 @@ export class TicketsTabComponent implements OnInit {
   }
 
   // --- Internal Helpers ---
+
+  private initInstitutionFilter(userId: string): void {
+    const stored = this.safeGetStorage<string[]>(`agent_inst_filter_${userId}`);
+    this.selectedInstitutions.set(Array.isArray(stored) ? stored : []);
+  }
+
+  private saveInstitutionFilter(institutions: string[]): void {
+    this.selectedInstitutions.set(institutions);
+    const userId = this.currentUserId();
+    if (!userId) return;
+    this.safeSetStorage(`agent_inst_filter_${userId}`, institutions);
+  }
+
+
+  private isCapsInstitution(name: string): boolean {
+    const clean = this.cleanTagName(name);
+    return /\bcaps\b|c\.a\.p\.s|centro.*primari/.test(clean);
+  }
 
   private initForm(): void {
     this.ticketForm = this.fb.group({
