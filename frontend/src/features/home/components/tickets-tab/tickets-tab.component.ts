@@ -1,3 +1,4 @@
+
 import {
   Component,
   Output,
@@ -942,7 +943,7 @@ const PRIORITY_WEIGHTS: Record<string, number> = {
           [currentUserId]="currentUserId()"
           [assignedAgentId]="ticketToTransfer()?.assigned_to || ''"
           [isTransferring]="isTransferring()"
-          (close)="closeTransferModal()"
+          (close)="onCancelTransferModal()"
           (confirm)="onConfirmTransfer($event)"
         ></app-transfer-ticket-modal>
       }
@@ -3226,6 +3227,17 @@ export class TicketsTabComponent implements OnInit {
     this.ticketToTransfer.set(null);
   }
 
+  onCancelTransferModal(): void {
+  const ticket = this.ticketToTransfer();
+  if (ticket && !this.isTransferring()) {
+    this.ticketService
+      .recordTransferAttempt(ticket.id, 'cancelled')
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({ error: () => {} });
+  }
+  this.closeTransferModal();
+}
+
   onConfirmTransfer(payload: { agentId: string; reason: string }): void {
     if (this.isTransferring()) return;
 
@@ -3244,6 +3256,11 @@ export class TicketsTabComponent implements OnInit {
           this.showTransferSuccess.set(true);
         },
         error: err => {
+
+          this.ticketService
+          .recordTransferAttempt(ticket.id, 'failed', payload.reason, payload.agentId)
+          .pipe(takeUntilDestroyed(this.destroyRef))
+          .subscribe({ error: () => {} });
           console.error('Error transferring ticket:', err);
           this.isTransferring.set(false);
           alert('No se pudo transferir el ticket: ' + (err.error?.error || err.message));

@@ -140,7 +140,7 @@ func (m *mockTicketRepo) FindInstitutionsByIDs(ids []primitive.ObjectID) ([]mode
 
 func setupTestFixture() (*mockTicketRepo, TicketService, primitive.ObjectID, primitive.ObjectID, primitive.ObjectID, primitive.ObjectID) {
 	repo := newMockTicketRepo()
-	svc := NewTicketService(repo)
+	svc := NewTicketService(repo, nil)
 
 	userID := primitive.NewObjectID()
 	agent1ID := primitive.NewObjectID()
@@ -168,7 +168,6 @@ func setupTestFixture() (*mockTicketRepo, TicketService, primitive.ObjectID, pri
 
 	return repo, svc, userID, agent1ID, agent2ID, ticketID
 }
-
 func TestAssignTicket_BlocksSelfTransfer(t *testing.T) {
 	repo, svc, _, agent1ID, agent2ID, ticketID := setupTestFixture()
 

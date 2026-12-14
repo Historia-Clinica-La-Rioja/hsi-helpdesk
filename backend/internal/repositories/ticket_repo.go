@@ -137,6 +137,8 @@ func (r *ticketRepository) Update(ticket *models.DBTicket) error {
 		"close_requested_by": ticket.CloseRequestedBy,
 		"close_rejected_at":  ticket.CloseRejectedAt,
 		"resolved_by":        ticket.ResolvedBy,
+		"transfer_count":       ticket.TransferCount,
+		"first_agent_reply_at": ticket.FirstAgentReplyAt,
 	}}
 
 	_, err := r.ticketsCol.UpdateOne(ctx, filter, update)

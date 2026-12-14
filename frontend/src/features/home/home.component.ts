@@ -4,6 +4,7 @@ import { RouterOutlet, Router, NavigationEnd } from '@angular/router';
 import { filter } from 'rxjs';
 import { AuthService } from '../../core/services/auth.service';
 import { TicketService } from '../../core/services/ticket.service';
+import { PresenceService } from '../../core/services/presence.service';
 import { ChatbotWidgetComponent } from '../chatbot/chatbot-widget.component';
 import { HsiRobotLogoComponent } from '../../shared/components/hsi-robot-logo/hsi-robot-logo.component';
 
@@ -21,7 +22,7 @@ import { HsiRobotLogoComponent } from '../../shared/components/hsi-robot-logo/hs
         <div class="sidebar-top">
           <div
             class="user-avatar-circle"
-            [attr.data-tooltip]="(isUserRole() ? 'Perfil de usuario' : 'Perfil de agente') + ': ' + currentUserDisplayName()"
+            [attr.data-tooltip]="(isUserRole() ? 'Perfil de usuario' : isOwnerRole() ? 'Perfil de propietario' : 'Perfil de agente') + ': ' + currentUserDisplayName()"
           >
             {{ currentUserInitials() }}
           </div>
@@ -69,6 +70,16 @@ import { HsiRobotLogoComponent } from '../../shared/components/hsi-robot-logo/hs
               <span class="material-icons">archive</span>
             </div>
           } @else {
+            @if (isOwnerRole()) {
+              <div
+                class="sidebar-item owner-shortcut"
+                (click)="onOwnerPanelClick()"
+                title="Panel de Propietario (/owner)"
+              >
+                <span class="material-icons">admin_panel_settings</span>
+              </div>
+            }
+
             <div
               class="sidebar-item"
               [class.active]="isRouteActive('list')"
@@ -118,7 +129,7 @@ import { HsiRobotLogoComponent } from '../../shared/components/hsi-robot-logo/hs
         </div>
 
         @if (isUserRole()) {
-          <app-chatbot-widget (navigateToTickets)="onChatbotCTAClick()"></app-chatbot-widget>
+          <app-chatbot-widget></app-chatbot-widget>
         }
       </main>
     </div>
@@ -302,6 +313,16 @@ import { HsiRobotLogoComponent } from '../../shared/components/hsi-robot-logo/hs
     .sidebar-item:hover:not(.inactive):not(.active) {
       color: white;
       background-color: rgba(255,255,255,0.08);
+    }
+
+    .sidebar-item.owner-shortcut {
+      color: #FFB547;
+      background-color: rgba(255, 181, 71, 0.12);
+    }
+
+    .sidebar-item.owner-shortcut:hover {
+      background-color: rgba(255, 181, 71, 0.22);
+      color: #FFD180;
     }
 
     .sidebar-item .material-icons {
@@ -660,10 +681,12 @@ import { HsiRobotLogoComponent } from '../../shared/components/hsi-robot-logo/hs
 export class HomeComponent {
   private readonly authService = inject(AuthService);
   private readonly ticketService = inject(TicketService);
+  private readonly presenceService = inject(PresenceService);
   public readonly router = inject(Router);
 
   currentUserRole = computed(() => (this.authService.currentUser()?.role || '').toLowerCase());
   isUserRole = computed(() => this.currentUserRole() === 'user');
+  isOwnerRole = computed(() => this.currentUserRole() === 'owner');
   hasTickets = computed(() => this.ticketService.hasTickets());
   activeCount = computed(() => this.ticketService.activeCount());
 
@@ -699,6 +722,7 @@ export class HomeComponent {
       const user = this.authService.currentUser();
       if (!user) return;
 
+      this.presenceService.start();
       this.ticketService.loadTicketsForUser(user.username);
       this.checkAgentRedirect();
 
@@ -726,6 +750,10 @@ export class HomeComponent {
         this.router.navigate(['/home/tickets']);
       }
     }
+  }
+
+  onOwnerPanelClick(): void {
+    this.router.navigate(['/owner/dashboard']);
   }
 
   onHistoryIconClick(): void {
@@ -770,10 +798,6 @@ export class HomeComponent {
     return view === viewParam;
   }
 
-  onChatbotCTAClick(): void {
-    this.router.navigate(['/home/tickets'], { queryParams: { view: 'list' } });
-  }
-
   closeAboutModal(): void {
     const user = this.authService.currentUser();
     if (user && typeof localStorage !== 'undefined') {
@@ -792,6 +816,7 @@ export class HomeComponent {
 
   confirmLogout(): void {
     this.showLogoutConfirm.set(false);
+    this.presenceService.stop(true);
     this.ticketService.clearTickets();
     if (typeof sessionStorage !== 'undefined') {
       sessionStorage.removeItem('hsi_chat_messages');
