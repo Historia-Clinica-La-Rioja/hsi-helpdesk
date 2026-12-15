@@ -16,7 +16,13 @@ const loginGuard: CanActivateFn = route => {
   if (route.queryParamMap.has('token')) {
     return true;
   }
-  return auth.isLoggedIn() ? router.createUrlTree(['/home/tickets']) : true;
+  if (!auth.isLoggedIn()) {
+    return true;
+  }
+  const role = (auth.currentUser()?.role || '').toLowerCase();
+  return role === 'owner'
+    ? router.createUrlTree(['/owner/dashboard'])
+    : router.createUrlTree(['/home/tickets']);
 };
 
 const supportRoleGuard: CanActivateFn = () => {
@@ -31,6 +37,16 @@ const userRoleGuard: CanActivateFn = () => {
   const router = inject(Router);
   const role = (auth.currentUser()?.role || '').toLowerCase();
   return role === 'user' ? true : router.createUrlTree(['/home/tickets']);
+};
+
+const ownerRoleGuard: CanActivateFn = () => {
+  const auth = inject(AuthService);
+  const router = inject(Router);
+  if (!auth.isLoggedIn()) {
+    return router.createUrlTree(['/login/admin']);
+  }
+  const role = (auth.currentUser()?.role || '').toLowerCase();
+  return role === 'owner' ? true : router.createUrlTree(['/home/tickets']);
 };
 
 export const routes: Routes = [
@@ -55,6 +71,68 @@ export const routes: Routes = [
     path: 'sso-redirect',
     loadComponent: () =>
       import('../features/auth/sso-redirect/sso-redirect').then(m => m.SsoRedirectComponent)
+  },
+  {
+    path: 'owner',
+    canActivate: [ownerRoleGuard],
+    loadComponent: () =>
+      import('../features/owner/owner-layout.component').then(m => m.OwnerLayoutComponent),
+    children: [
+      {
+        path: 'dashboard',
+        loadComponent: () =>
+          import('../features/owner/pages/owner-dashboard/owner-dashboard.component').then(
+            m => m.OwnerDashboardComponent
+          )
+      },
+      {
+        path: 'tickets',
+        loadComponent: () =>
+          import('../features/owner/pages/owner-tickets/owner-tickets.component').then(
+            m => m.OwnerTicketsComponent
+          )
+      },
+      {
+        path: 'transfers',
+        loadComponent: () =>
+          import('../features/owner/pages/owner-transfers/owner-transfers.component').then(
+            m => m.OwnerTransfersComponent
+          )
+      },
+      {
+        path: 'agents',
+        loadComponent: () =>
+          import('../features/owner/pages/owner-agents/owner-agents.component').then(
+            m => m.OwnerAgentsComponent
+          )
+      },
+      {
+        path: 'users',
+        loadComponent: () =>
+          import('../features/owner/pages/owner-users/owner-users.component').then(
+            m => m.OwnerUsersComponent
+          )
+      },
+      {
+        path: 'statistics',
+        loadComponent: () =>
+          import('../features/owner/pages/owner-statistics/owner-statistics.component').then(
+            m => m.OwnerStatisticsComponent
+          )
+      },
+      {
+        path: 'performance',
+        loadComponent: () =>
+          import('../features/owner/pages/owner-performance/owner-performance.component').then(
+            m => m.OwnerPerformanceComponent
+          )
+      },
+      {
+        path: '',
+        redirectTo: 'dashboard',
+        pathMatch: 'full'
+      }
+    ]
   },
   {
     path: 'home',

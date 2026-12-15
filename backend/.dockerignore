@@ -1,0 +1,8 @@
+.env
+.env.*
+.git
+.gitignore
+*.archive
+backup_*
+*_test.go
+README.md

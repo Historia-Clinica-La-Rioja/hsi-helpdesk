@@ -33,6 +33,8 @@ type appHandlers struct {
 	priority    *handlers.PriorityHandler
 	faq         *handlers.FaqHandler
 	chatbot     *handlers.ChatbotHandler
+	presence    *handlers.PresenceHandler
+	owner       *handlers.OwnerHandler
 }
 
 func main() {
@@ -46,14 +48,20 @@ func main() {
 	institutionRepo := repositories.NewInstitutionRepository(db)
 	priorityRepo := repositories.NewPriorityRepository(db)
 	faqRepo := repositories.NewFaqRepository(db)
+	eventRepo := repositories.NewEventRepository(db)
+	ownerRepo := repositories.NewOwnerRepository(db)
+
+	eventRepo.EnsureIndexes(context.Background())
 
 	h := appHandlers{
-		ticket:      handlers.NewTicketHandler(services.NewTicketService(ticketRepo)),
+		ticket:      handlers.NewTicketHandler(services.NewTicketService(ticketRepo, eventRepo)),
 		auth:        handlers.NewAuthHandler(services.NewAuthService(userRepo, cfg.HsiApiUrl)),
 		institution: handlers.NewInstitutionHandler(institutionRepo),
 		priority:    handlers.NewPriorityHandler(priorityRepo),
 		faq:         handlers.NewFaqHandler(faqRepo),
-		chatbot:     handlers.NewChatbotHandler(faqRepo),
+		chatbot:     handlers.NewChatbotHandler(faqRepo, eventRepo),
+		presence:    handlers.NewPresenceHandler(eventRepo),
+		owner:       handlers.NewOwnerHandler(services.NewOwnerService(ownerRepo)),
 	}
 
 	router := setupRouter(h)
@@ -94,6 +102,7 @@ func setupRouter(h appHandlers) *gin.Engine {
 	router.Use(middleware.CORS())
 
 	supportOnly := middleware.RequireRoles("agent", "owner", "admin")
+	ownerOnly := middleware.RequireRoles("owner")
 
 	api := router.Group("/api")
 	{
@@ -126,6 +135,14 @@ func setupRouter(h appHandlers) *gin.Engine {
 			protected.PUT("/faqs/:id", supportOnly, h.faq.UpdateFaq)
 
 			protected.POST("/chatbot/ask", h.chatbot.HandleAsk)
+			protected.POST("/chatbot/interaction", h.chatbot.RecordInteraction)
+
+			presence := protected.Group("/presence")
+			presence.Use(supportOnly)
+			{
+				presence.POST("/heartbeat", h.presence.Heartbeat)
+				presence.POST("/offline", h.presence.Offline)
+			}
 
 			tickets := protected.Group("/tickets")
 			{
@@ -135,10 +152,31 @@ func setupRouter(h appHandlers) *gin.Engine {
 				tickets.PUT("/:id", h.ticket.UpdateTicket)
 				tickets.PUT("/:id/status", supportOnly, h.ticket.UpdateTicketStatus)
 				tickets.PUT("/:id/assign", supportOnly, h.ticket.AssignTicket)
+				tickets.POST("/:id/transfer-attempt", supportOnly, h.ticket.RecordTransferAttempt)
 				tickets.PUT("/:id/priority", supportOnly, h.ticket.ChangeTicketPriority)
 				tickets.POST("/:id/messages", h.ticket.AddMessage)
 				tickets.POST("/:id/close/confirm", h.ticket.ConfirmClose)
 				tickets.POST("/:id/close/reject", h.ticket.RejectClose)
+			}
+
+			owner := protected.Group("/owner")
+			owner.Use(ownerOnly, h.owner.RequireActiveOwnerMiddleware())
+			{
+				owner.GET("/dashboard", h.owner.GetDashboard)
+				owner.GET("/tickets", h.owner.ListTickets)
+				owner.GET("/tickets/:id", h.owner.GetTicketDetail)
+				owner.GET("/transfers", h.owner.ListTransfers)
+				owner.GET("/transfers/stats", h.owner.GetTransferStats)
+				owner.GET("/agents", h.owner.ListAgents)
+				owner.GET("/agents/ranking", h.owner.GetAgentRanking)
+				owner.GET("/agents/:id/activity", h.owner.GetAgentActivity)
+				owner.GET("/users", h.owner.ListUsers)
+				owner.POST("/users", h.owner.CreateUser)
+				owner.PUT("/users/:id", h.owner.UpdateUser)
+				owner.PATCH("/users/:id/role", h.owner.UpdateUserRole)
+				owner.DELETE("/users/:id", h.owner.DeleteUser)
+				owner.GET("/stats/tickets-faq", h.owner.GetTicketsFaqStats)
+				owner.GET("/stats/chatbot-faq", h.owner.GetChatbotFaqStats)
 			}
 		}
 	}
@@ -172,8 +210,13 @@ func serveSPA(dir string) gin.HandlerFunc {
 					return
 				}
 			}
+			if filepath.Ext(cleanPath) != "" {
+				c.Status(http.StatusNotFound)
+				return
+			}
 		}
 
+		c.Header("Cache-Control", "no-cache, no-store, must-revalidate")
 		c.File(indexFile)
 	}
 }

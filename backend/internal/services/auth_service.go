@@ -107,6 +107,10 @@ func (s *authService) AuthenticateSSO(base64Payload string, role string) (*model
 		return tempUser, "", ErrUserNotRegistered
 	}
 
+	if isAccountBlocked(user) {
+		return nil, "", errors.New("cuenta deshabilitada o eliminada")
+	}
+
 	userRole := resolveSSORole(user.Role)
 	token, jwtErr := jwt.GenerateToken(user.ID.Hex(), userRole)
 	if jwtErr != nil {
@@ -125,6 +129,7 @@ func (s *authService) RegisterAndLoginSSO(username, dni, base64Payload string) (
 		identity = &hsiIdentity{}
 	}
 
+	now := time.Now().UTC()
 	newUser := models.User{
 		HSIID:     identity.HSIID,
 		Username:  username,
@@ -133,6 +138,8 @@ func (s *authService) RegisterAndLoginSSO(username, dni, base64Payload string) (
 		FirstName: identity.FirstName,
 		LastName:  identity.LastName,
 		DNI:       dni,
+		CreatedAt: &now,
+		UpdatedAt: &now,
 	}
 
 	createdUser, createErr := s.userRepo.Create(&newUser)
@@ -160,12 +167,11 @@ func (s *authService) AuthenticateUser(username, role, dni, password string) (*m
 		if err != nil {
 			return nil, "", errors.New("credenciales inválidas")
 		}
-
-		userRole := user.Role
-		if userRole == "" {
-			userRole = models.RoleUser
+		if isAccountBlocked(user) {
+			return nil, "", errors.New("cuenta deshabilitada o eliminada")
 		}
-		token, err := jwt.GenerateToken(user.ID.Hex(), userRole)
+
+		token, err := jwt.GenerateToken(user.ID.Hex(), models.RoleUser)
 		if err != nil {
 			return nil, "", err
 		}
@@ -178,6 +184,12 @@ func (s *authService) AuthenticateUser(username, role, dni, password string) (*m
 		user, err := s.userRepo.FindByUsername(username)
 		if err != nil || user.Password == nil {
 			return nil, "", errors.New("credenciales inválidas")
+		}
+		if isAccountBlocked(user) {
+			return nil, "", errors.New("cuenta deshabilitada o eliminada")
+		}
+		if !isAdminPortalRole(user.Role) {
+			return nil, "", errors.New("no tenés permisos para ingresar al portal de soporte")
 		}
 
 		if err := s.verifyAndMigratePassword(user, password); err != nil {
@@ -194,8 +206,6 @@ func (s *authService) AuthenticateUser(username, role, dni, password string) (*m
 		return nil, "", errors.New("rol no válido")
 	}
 }
-
-// --- Helpers internos ---
 
 func (s *authService) resolveHSIIdentity(payload string) (*hsiIdentity, error) {
 	if pubUser, err := s.fetchPublicUserFromHSI(payload); err == nil && pubUser != nil {
@@ -324,8 +334,22 @@ func (id *hsiIdentity) identifier() string {
 	return fmt.Sprintf("hsi_user_%d@hsi.local", id.HSIID)
 }
 
+func isAccountBlocked(user *models.User) bool {
+	return user == nil || user.DeletedAt != nil || !user.IsActive
+}
+
+func isAdminPortalRole(role string) bool {
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case "agent", "admin", "owner":
+		return true
+	default:
+		return false
+	}
+}
+
 func resolveSSORole(dbRole string) string {
-	if dbRole == models.RoleAgent || dbRole == models.RoleOwner || dbRole == "" {
+	r := strings.ToLower(strings.TrimSpace(dbRole))
+	if r == "" || r == "agent" || r == "admin" || r == "owner" {
 		return models.RoleUser
 	}
 	return dbRole
