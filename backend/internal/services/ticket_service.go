@@ -62,7 +62,7 @@ type TicketService interface {
 	GetTickets(userObjectID primitive.ObjectID, role string) ([]models.APITicket, error)
 	GetTicket(ticketID primitive.ObjectID) (*models.APITicket, error)
 	UpdateTicket(userObjectID primitive.ObjectID, role string, ticketID primitive.ObjectID, req *models.APITicket) (*models.APITicket, error)
-	AddMessage(userObjectID primitive.ObjectID, role string, ticketID primitive.ObjectID, text string) (*models.APIMessage, error)
+	AddMessage(userObjectID primitive.ObjectID, role string, ticketID primitive.ObjectID, text string, attachments ...string) (*models.APIMessage, error)
 	UpdateTicketStatus(userObjectID primitive.ObjectID, role string, ticketID primitive.ObjectID, newStatus string) (*models.APITicket, error)
 	AssignTicket(userObjectID primitive.ObjectID, role string, ticketID primitive.ObjectID, agentObjectID primitive.ObjectID, reason string) (*models.APITicket, error)
 	GetAgents() ([]models.APIAgent, error)
@@ -160,6 +160,7 @@ func (s *ticketService) CreateTicket(createdBy primitive.ObjectID, req *models.A
 	req.UpdatedAt = dbTicket.UpdatedAt
 	req.EditCount = dbTicket.EditCount
 	req.Tags = resolvedTags
+	req.Attachments = attachments
 
 	return req, nil
 }
@@ -308,7 +309,7 @@ func (s *ticketService) UpdateTicket(userObjectID primitive.ObjectID, role strin
 	return s.buildFullAPITicket(dbT), nil
 }
 
-func (s *ticketService) AddMessage(userObjectID primitive.ObjectID, role string, ticketID primitive.ObjectID, text string) (*models.APIMessage, error) {
+func (s *ticketService) AddMessage(userObjectID primitive.ObjectID, role string, ticketID primitive.ObjectID, text string, attachments ...string) (*models.APIMessage, error) {
 	roleLower := strings.ToLower(role)
 
 	dbT, err := s.ticketRepo.GetTicketByID(ticketID)
@@ -377,13 +378,20 @@ func (s *ticketService) AddMessage(userObjectID primitive.ObjectID, role string,
 		s.recordAuditAsync(ticketID, userObjectID, stateChangeAudit)
 	}
 
+	cleanAttachments := make([]string, 0, len(attachments))
+	for _, att := range attachments {
+		if trimmed := strings.TrimSpace(att); trimmed != "" {
+			cleanAttachments = append(cleanAttachments, trimmed)
+		}
+	}
+
 	dbMsg := &models.DBMessage{
 		ID:          primitive.NewObjectID(),
 		TicketID:    ticketID,
 		SenderID:    userObjectID.Hex(),
 		Role:        roleLower,
 		Text:        text,
-		Attachments: []string{},
+		Attachments: cleanAttachments,
 		SentAt:      now,
 	}
 	if err := s.ticketRepo.InsertMessage(dbMsg); err != nil {
@@ -391,17 +399,26 @@ func (s *ticketService) AddMessage(userObjectID primitive.ObjectID, role string,
 	}
 
 	roleLabel := "Usuario"
-	if roleLower == "agent" || roleLower == "owner" {
+	if isSupportRole(roleLower) {
 		roleLabel = "Soporte Técnico"
 	}
-	s.recordAuditAsync(ticketID, userObjectID, fmt.Sprintf("%s %s comentó el ticket", roleLabel, fullName))
+	auditDesc := fmt.Sprintf("%s %s comentó el ticket", roleLabel, fullName)
+	if len(cleanAttachments) > 0 {
+		if strings.TrimSpace(text) == "" {
+			auditDesc = fmt.Sprintf("%s %s adjuntó %d archivo(s) al ticket", roleLabel, fullName, len(cleanAttachments))
+		} else {
+			auditDesc = fmt.Sprintf("%s %s comentó el ticket con %d archivo(s) adjunto(s)", roleLabel, fullName, len(cleanAttachments))
+		}
+	}
+	s.recordAuditAsync(ticketID, userObjectID, auditDesc)
 
 	apiMsg := &models.APIMessage{
-		ID:        dbMsg.ID.Hex(),
-		SenderID:  userObjectID.Hex(),
-		Role:      roleLower,
-		Content:   dbMsg.Text,
-		CreatedAt: dbMsg.SentAt,
+		ID:          dbMsg.ID.Hex(),
+		SenderID:    userObjectID.Hex(),
+		Role:        roleLower,
+		Content:     dbMsg.Text,
+		Attachments: dbMsg.Attachments,
+		CreatedAt:   dbMsg.SentAt,
 	}
 	if user != nil && user.Username != "" {
 		apiMsg.SenderID = user.Username
@@ -881,22 +898,22 @@ func (s *ticketService) populateAPITicket(
 	instCache map[primitive.ObjectID]string,
 ) *models.APITicket {
 	apiT := &models.APITicket{
-		ID:             dbT.ID.Hex(),
-		Title:          dbT.Title,
-		Description:    dbT.Body,
-		UserID:         "Usuario General",
-		CreatorName:    "Usuario General",
-		Institution:    dbT.Institution.Hex(),
-		Priority:       "Media",
-		Status:         "abierto",
-		Tags:           []string{},
-		Attachments:    dbT.Attachments,
-		CreatedAt:      dbT.CreatedAt,
-		UpdatedAt:      dbT.UpdatedAt,
-		EditCount:      dbT.EditCount,
-		ClosedAt:       dbT.ClosedAt,
-		ResolvedAt:     dbT.ResolvedAt,
-		ReopenedAt:     dbT.ReopenedAt,
+		ID:              dbT.ID.Hex(),
+		Title:           dbT.Title,
+		Description:     dbT.Body,
+		UserID:          "Usuario General",
+		CreatorName:     "Usuario General",
+		Institution:     dbT.Institution.Hex(),
+		Priority:        "Media",
+		Status:          "abierto",
+		Tags:            []string{},
+		Attachments:     dbT.Attachments,
+		CreatedAt:       dbT.CreatedAt,
+		UpdatedAt:       dbT.UpdatedAt,
+		EditCount:       dbT.EditCount,
+		ClosedAt:        dbT.ClosedAt,
+		ResolvedAt:      dbT.ResolvedAt,
+		ReopenedAt:      dbT.ReopenedAt,
 		TransferReason:  dbT.TransferReason,
 		CloseRequested:  dbT.CloseRequested,
 		CloseRejectedAt: dbT.CloseRejectedAt,
@@ -1025,12 +1042,17 @@ func buildAPIMessages(dbMsgs []models.DBMessage, userCache map[primitive.ObjectI
 				sender = formatUserDisplayName(user, dbM.SenderID, false)
 			}
 		}
+		attachments := dbM.Attachments
+		if attachments == nil {
+			attachments = []string{}
+		}
 		apiMsgs = append(apiMsgs, models.APIMessage{
-			ID:        dbM.ID.Hex(),
-			SenderID:  sender,
-			Role:      dbM.Role,
-			Content:   dbM.Text,
-			CreatedAt: dbM.SentAt,
+			ID:          dbM.ID.Hex(),
+			SenderID:    sender,
+			Role:        dbM.Role,
+			Content:     dbM.Text,
+			Attachments: attachments,
+			CreatedAt:   dbM.SentAt,
 		})
 	}
 	return apiMsgs

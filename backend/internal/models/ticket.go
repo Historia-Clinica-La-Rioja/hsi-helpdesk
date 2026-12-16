@@ -94,6 +94,7 @@ type APIMessage struct {
 	SenderID  string    `json:"sender_id"`
 	Role      string    `json:"role"`
 	Content   string    `json:"content"`
+	Attachments []string  `json:"attachments,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 }
 

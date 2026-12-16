@@ -33,6 +33,7 @@ type appHandlers struct {
 	priority    *handlers.PriorityHandler
 	faq         *handlers.FaqHandler
 	chatbot     *handlers.ChatbotHandler
+	attachment  *handlers.AttachmentHandler
 }
 
 func main() {
@@ -54,6 +55,7 @@ func main() {
 		priority:    handlers.NewPriorityHandler(priorityRepo),
 		faq:         handlers.NewFaqHandler(faqRepo),
 		chatbot:     handlers.NewChatbotHandler(faqRepo),
+		attachment:  handlers.NewAttachmentHandler(db, os.Getenv("UPLOAD_DIR")),
 	}
 
 	router := setupRouter(h)
@@ -67,6 +69,8 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	h.attachment.StartCleanupWorker(ctx)
 
 	go func() {
 		log.Printf("Servidor iniciado en el puerto %s", cfg.ServerPort)
@@ -91,6 +95,7 @@ func main() {
 
 func setupRouter(h appHandlers) *gin.Engine {
 	router := gin.Default()
+	router.MaxMultipartMemory = 8 << 20
 	router.Use(middleware.CORS())
 
 	supportOnly := middleware.RequireRoles("agent", "owner", "admin")
@@ -126,6 +131,10 @@ func setupRouter(h appHandlers) *gin.Engine {
 			protected.PUT("/faqs/:id", supportOnly, h.faq.UpdateFaq)
 
 			protected.POST("/chatbot/ask", h.chatbot.HandleAsk)
+
+			protected.POST("/attachments", h.attachment.Upload)
+			protected.GET("/attachments/:id", h.attachment.Serve)
+			protected.GET("/attachments/:id/:filename", h.attachment.Serve)
 
 			tickets := protected.Group("/tickets")
 			{
