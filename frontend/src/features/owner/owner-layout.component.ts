@@ -1,6 +1,8 @@
-import { Component, OnDestroy, OnInit, computed, inject, signal } from '@angular/core';
+import { Component, DestroyRef, OnDestroy, OnInit, computed, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
-import { Router, RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
+import { NavigationEnd, Router, RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { filter } from 'rxjs';
 import { AuthService } from '../../core/services/auth.service';
 import { PresenceService } from '../../core/services/presence.service';
 import { TicketService } from '../../core/services/ticket.service';
@@ -22,15 +24,25 @@ interface OwnerNavItem {
         <div class="mobile-backdrop" (click)="mobileMenuOpen.set(false)"></div>
       }
 
-      <aside class="owner-sidebar" [class.open]="mobileMenuOpen()">
+      <aside class="owner-sidebar" [class.open]="mobileMenuOpen()" [class.collapsed]="isCompactLayout()">
         <div class="brand-header">
-          <div class="brand-badge">
+          <div class="brand-badge" title="HSI Soporte · Panel Propietario">
             <span class="material-icons">admin_panel_settings</span>
           </div>
-          <div class="brand-text">
-            <span class="brand-title">HSI Soporte</span>
-            <span class="brand-sub">Panel Propietario</span>
-          </div>
+          @if (!isCompactLayout()) {
+            <div class="brand-text">
+              <span class="brand-title">HSI Soporte</span>
+              <span class="brand-sub">Panel Propietario</span>
+            </div>
+          }
+          <button
+            type="button"
+            class="collapse-toggle-btn"
+            [title]="isCompactLayout() ? 'Expandir barra lateral' : 'Colapsar barra lateral'"
+            (click)="toggleSidebarCollapse()"
+          >
+            <span class="material-icons">{{ isCompactLayout() ? 'chevron_right' : 'chevron_left' }}</span>
+          </button>
           <button type="button" class="mobile-close-btn" (click)="mobileMenuOpen.set(false)">
             <span class="material-icons">close</span>
           </button>
@@ -42,35 +54,52 @@ interface OwnerNavItem {
               class="nav-link"
               [routerLink]="item.route"
               routerLinkActive="active"
+              [title]="item.label"
               (click)="mobileMenuOpen.set(false)"
             >
               <span class="material-icons">{{ item.icon }}</span>
-              <span>{{ item.label }}</span>
+              @if (!isCompactLayout()) {
+                <span>{{ item.label }}</span>
+              }
             </a>
           }
         </nav>
 
         <div class="sidebar-footer">
-          <a class="nav-link secondary-link" routerLink="/home/tickets" (click)="mobileMenuOpen.set(false)">
+          <a class="nav-link secondary-link" routerLink="/home/tickets" title="Ir a Panel Agente" (click)="mobileMenuOpen.set(false)">
             <span class="material-icons">support_agent</span>
-            <span>Ir a Panel Agente</span>
+            @if (!isCompactLayout()) {
+              <span>Ir a Panel Agente</span>
+            }
           </a>
 
-          <div class="owner-profile-card">
+          <div class="owner-profile-card" [title]="userDisplayName() + ' (OWNER · En línea)'">
             <div class="profile-avatar">{{ userInitials() }}</div>
-            <div class="profile-meta">
-              <span class="profile-name">{{ userDisplayName() }}</span>
-              <span class="profile-role">OWNER · En línea</span>
-            </div>
+            @if (!isCompactLayout()) {
+              <div class="profile-meta">
+                <span class="profile-name">{{ userDisplayName() }}</span>
+                <span class="profile-role">OWNER · En línea</span>
+              </div>
+              <button
+                type="button"
+                class="logout-icon-btn"
+                title="Cerrar sesión"
+                (click)="showLogoutConfirm.set(true)"
+              >
+                <span class="material-icons">logout</span>
+              </button>
+            }
+          </div>
+          @if (isCompactLayout()) {
             <button
               type="button"
-              class="logout-icon-btn"
+              class="nav-link secondary-link compact-logout-btn"
               title="Cerrar sesión"
               (click)="showLogoutConfirm.set(true)"
             >
               <span class="material-icons">logout</span>
             </button>
-          </div>
+          }
         </div>
       </aside>
 
@@ -82,7 +111,7 @@ interface OwnerNavItem {
           <span class="topbar-title">Panel de Administración · /owner</span>
         </header>
 
-        <main class="owner-content">
+        <main class="owner-content" [class.full-bleed]="isShiftsRoute()">
           <router-outlet></router-outlet>
         </main>
       </div>
@@ -128,6 +157,80 @@ interface OwnerNavItem {
       height: 100vh;
       z-index: 40;
       box-shadow: 4px 0 18px rgba(15, 23, 42, 0.12);
+      transition: width 0.2s ease;
+    }
+
+    .owner-sidebar.collapsed {
+      width: 68px;
+    }
+
+    .owner-sidebar.collapsed .brand-header {
+      padding: 16px 10px;
+      flex-direction: column;
+      gap: 8px;
+      justify-content: center;
+    }
+
+    .owner-sidebar.collapsed .owner-nav {
+      padding: 14px 10px;
+      align-items: center;
+    }
+
+    .owner-sidebar.collapsed .nav-link {
+      width: 44px;
+      height: 44px;
+      padding: 0;
+      justify-content: center;
+      border-left: none;
+    }
+
+    .owner-sidebar.collapsed .nav-link.active {
+      background: rgba(56, 189, 248, 0.16);
+      border-left: none;
+    }
+
+    .owner-sidebar.collapsed .sidebar-footer {
+      padding: 10px;
+      align-items: center;
+    }
+
+    .owner-sidebar.collapsed .owner-profile-card {
+      padding: 4px;
+      justify-content: center;
+      background: transparent;
+    }
+
+    .collapse-toggle-btn {
+      margin-left: auto;
+      background: rgba(255, 255, 255, 0.06);
+      border: none;
+      color: #94a3b8;
+      width: 26px;
+      height: 26px;
+      border-radius: 7px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    .owner-sidebar.collapsed .collapse-toggle-btn {
+      margin-left: 0;
+    }
+
+    .collapse-toggle-btn:hover {
+      background: rgba(255, 255, 255, 0.14);
+      color: #ffffff;
+    }
+
+    .collapse-toggle-btn .material-icons {
+      font-size: 18px;
+    }
+
+    .compact-logout-btn {
+      border: none;
+      cursor: pointer;
     }
 
     .brand-header {
@@ -341,6 +444,16 @@ interface OwnerNavItem {
       box-sizing: border-box;
     }
 
+    .owner-content.full-bleed {
+      padding: 0;
+      max-width: none;
+      margin: 0;
+      height: 100vh;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+
     .mobile-backdrop {
       display: none;
     }
@@ -444,6 +557,19 @@ interface OwnerNavItem {
       .owner-content {
         padding: 16px;
       }
+
+      .owner-content.full-bleed {
+        padding: 0;
+        height: calc(100vh - 48px);
+      }
+
+      .collapse-toggle-btn {
+        display: none;
+      }
+
+      .owner-sidebar.collapsed {
+        width: 260px;
+      }
     }
   `]
 })
@@ -452,15 +578,25 @@ export class OwnerLayoutComponent implements OnInit, OnDestroy {
   private readonly presenceService = inject(PresenceService);
   private readonly ticketService = inject(TicketService);
   private readonly router = inject(Router);
+  private readonly destroyRef = inject(DestroyRef);
 
   mobileMenuOpen = signal(false);
   showLogoutConfirm = signal(false);
+  isShiftsRoute = signal(false);
+  manualCollapse = signal<boolean | null>(null);
+
+  isCompactLayout = computed(() => {
+    const manual = this.manualCollapse();
+    if (manual !== null) return manual;
+    return this.isShiftsRoute();
+  });
 
   readonly navItems: OwnerNavItem[] = [
     { label: 'Dashboard', route: '/owner/dashboard', icon: 'dashboard' },
     { label: 'Tickets', route: '/owner/tickets', icon: 'confirmation_number' },
     { label: 'Transferencias', route: '/owner/transfers', icon: 'swap_horiz' },
     { label: 'Agentes', route: '/owner/agents', icon: 'support_agent' },
+    { label: 'Agenda de Guardias', route: '/owner/shifts', icon: 'calendar_month' },
     { label: 'Usuarios', route: '/owner/users', icon: 'manage_accounts' },
     { label: 'Estadísticas', route: '/owner/statistics', icon: 'insights' },
     { label: 'Rendimiento de agentes', route: '/owner/performance', icon: 'emoji_events' }
@@ -483,6 +619,25 @@ export class OwnerLayoutComponent implements OnInit, OnDestroy {
 
   ngOnInit(): void {
     this.presenceService.start();
+    this.syncRouteState(this.router.url);
+    this.router.events
+      .pipe(
+        filter((e): e is NavigationEnd => e instanceof NavigationEnd),
+        takeUntilDestroyed(this.destroyRef)
+      )
+      .subscribe(e => this.syncRouteState(e.urlAfterRedirects));
+  }
+
+  private syncRouteState(url: string): void {
+    const onShifts = url.startsWith('/owner/shifts');
+    if (onShifts !== this.isShiftsRoute()) {
+      this.manualCollapse.set(null);
+    }
+    this.isShiftsRoute.set(onShifts);
+  }
+
+  toggleSidebarCollapse(): void {
+    this.manualCollapse.set(!this.isCompactLayout());
   }
 
   ngOnDestroy(): void {

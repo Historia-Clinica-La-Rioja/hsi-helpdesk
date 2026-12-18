@@ -107,6 +107,13 @@ export const routes: Routes = [
           )
       },
       {
+        path: 'shifts',
+        loadComponent: () =>
+          import('../features/owner/pages/owner-shifts/owner-shifts.component').then(
+            m => m.OwnerShiftsComponent
+          )
+      },
+      {
         path: 'users',
         loadComponent: () =>
           import('../features/owner/pages/owner-users/owner-users.component').then(
@@ -166,6 +173,15 @@ export const routes: Routes = [
         loadComponent: () =>
           import('../features/home/components/knowledge-base/knowledge-base.component').then(
             m => m.KnowledgeBaseComponent
+          )
+      },
+      {
+        path: 'shifts',
+        canActivate: [supportRoleGuard],
+        data: { readOnly: true },
+        loadComponent: () =>
+          import('../features/owner/pages/owner-shifts/owner-shifts.component').then(
+            m => m.OwnerShiftsComponent
           )
       },
       {

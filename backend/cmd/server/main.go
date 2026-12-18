@@ -35,6 +35,7 @@ type appHandlers struct {
 	chatbot     *handlers.ChatbotHandler
 	presence    *handlers.PresenceHandler
 	owner       *handlers.OwnerHandler
+	shift       *handlers.ShiftHandler
 }
 
 func main() {
@@ -50,8 +51,16 @@ func main() {
 	faqRepo := repositories.NewFaqRepository(db)
 	eventRepo := repositories.NewEventRepository(db)
 	ownerRepo := repositories.NewOwnerRepository(db)
+	shiftRepo := repositories.NewShiftRepository(db)
 
 	eventRepo.EnsureIndexes(context.Background())
+	shiftRepo.EnsureIndexes(context.Background())
+
+	shiftService := services.NewShiftService(shiftRepo, services.ShiftServiceConfig{
+		HighLoadThreshold: cfg.ShiftHighLoadThreshold,
+		LowResolutionPct:  cfg.ShiftLowResolutionPct,
+		Timezone:          cfg.ShiftTimezone,
+	})
 
 	h := appHandlers{
 		ticket:      handlers.NewTicketHandler(services.NewTicketService(ticketRepo, eventRepo)),
@@ -62,6 +71,7 @@ func main() {
 		chatbot:     handlers.NewChatbotHandler(faqRepo, eventRepo),
 		presence:    handlers.NewPresenceHandler(eventRepo),
 		owner:       handlers.NewOwnerHandler(services.NewOwnerService(ownerRepo)),
+		shift:       handlers.NewShiftHandler(shiftService),
 	}
 
 	router := setupRouter(h)
@@ -177,6 +187,15 @@ func setupRouter(h appHandlers) *gin.Engine {
 				owner.DELETE("/users/:id", h.owner.DeleteUser)
 				owner.GET("/stats/tickets-faq", h.owner.GetTicketsFaqStats)
 				owner.GET("/stats/chatbot-faq", h.owner.GetChatbotFaqStats)
+			}
+
+			shifts := protected.Group("/shifts")
+			{
+				shifts.GET("", supportOnly, h.shift.ListShifts)
+				shifts.GET("/:id", supportOnly, h.shift.GetShift)
+				shifts.POST("", ownerOnly, h.owner.RequireActiveOwnerMiddleware(), h.shift.CreateShift)
+				shifts.PUT("/:id", ownerOnly, h.owner.RequireActiveOwnerMiddleware(), h.shift.UpdateShift)
+				shifts.DELETE("/:id", ownerOnly, h.owner.RequireActiveOwnerMiddleware(), h.shift.DeleteShift)
 			}
 		}
 	}

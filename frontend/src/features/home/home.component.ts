@@ -103,6 +103,15 @@ import { HsiRobotLogoComponent } from '../../shared/components/hsi-robot-logo/hs
 
             <div
               class="sidebar-item"
+              [class.active]="isShiftsActive()"
+              (click)="onShiftsClick()"
+              title="Agenda de Guardias"
+            >
+              <span class="material-icons">calendar_month</span>
+            </div>
+
+            <div
+              class="sidebar-item"
               [class.active]="isRouteActive('archived')"
               (click)="onArchivedTicketsClick()"
               title="Tickets archivados"
@@ -119,11 +128,13 @@ import { HsiRobotLogoComponent } from '../../shared/components/hsi-robot-logo/hs
         </div>
       </aside>
 
-      <main class="main-content">
-        <div class="top-spacer"></div>
+      <main class="main-content" [class.full-bleed]="isShiftsActive()">
+        @if (!isShiftsActive()) {
+          <div class="top-spacer"></div>
+        }
 
-        <div class="content-area">
-          <div class="content-card">
+        <div class="content-area" [class.full-bleed]="isShiftsActive()">
+          <div class="content-card" [class.full-bleed]="isShiftsActive()">
             <router-outlet></router-outlet>
           </div>
         </div>
@@ -379,6 +390,10 @@ import { HsiRobotLogoComponent } from '../../shared/components/hsi-robot-logo/hs
       overflow-y: auto;
     }
 
+    .main-content.full-bleed {
+      overflow: hidden;
+    }
+
     .top-spacer {
       height: 24px;
       flex-shrink: 0;
@@ -390,6 +405,12 @@ import { HsiRobotLogoComponent } from '../../shared/components/hsi-robot-logo/hs
       display: flex;
     }
 
+    .content-area.full-bleed {
+      padding: 0;
+      min-height: 0;
+      height: 100%;
+    }
+
     .content-card {
       width: 100%;
       background-color: var(--color-bg-primary);
@@ -398,6 +419,16 @@ import { HsiRobotLogoComponent } from '../../shared/components/hsi-robot-logo/hs
       border: 1px solid var(--color-border);
       overflow: hidden;
       min-height: 520px;
+    }
+
+    .content-card.full-bleed {
+      border-radius: 0;
+      border: none;
+      box-shadow: none;
+      min-height: 0;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
     }
 
     .logout-overlay {
@@ -784,6 +815,14 @@ export class HomeComponent {
 
   isKnowledgeBaseActive(): boolean {
     return this.router.url.includes('/home/knowledge-base');
+  }
+
+  onShiftsClick(): void {
+    this.router.navigate(['/home/shifts']);
+  }
+
+  isShiftsActive(): boolean {
+    return this.router.url.includes('/home/shifts');
   }
 
   isRouteActive(viewParam: 'list' | 'create' | 'archived'): boolean {

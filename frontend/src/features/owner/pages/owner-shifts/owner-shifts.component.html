@@ -1,0 +1,851 @@
+<div class="agenda-shell">
+  <!-- Encabezado superior -->
+  <header class="agenda-header">
+    <div class="header-left">
+      <button
+        type="button"
+        class="mobile-filter-btn"
+        (click)="filtersDrawerOpen.set(!filtersDrawerOpen())"
+        title="Mostrar filtros"
+      >
+        <span class="material-icons">tune</span>
+      </button>
+      <div>
+        <h1>Panel de Agente</h1>
+        <p class="header-subtitle">Ministerio de Salud — HSI Support</p>
+      </div>
+    </div>
+
+    <div class="header-right">
+      @if (isReadOnly) {
+        <span class="readonly-badge" title="Vista de consulta únicamente">
+          <span class="material-icons">visibility</span>
+          <span>Solo lectura</span>
+        </span>
+      }
+      @if (feedbackToast()) {
+        <div class="toast-pill" [class.error]="feedbackToastError()">
+          <span class="material-icons">{{ feedbackToastError() ? 'error_outline' : 'check_circle' }}</span>
+          <span>{{ feedbackToast() }}</span>
+        </div>
+      }
+      <button type="button" class="icon-refresh-btn" (click)="loadShifts()" [disabled]="loading()" title="Actualizar agenda">
+        <span class="material-icons" [class.spin]="loading()">refresh</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- Cuerpo principal: Filtros izquierda + Calendario centro + Drawer contextual derecha -->
+  <div class="agenda-workspace">
+    <!-- Backdrop móvil filtros -->
+    @if (filtersDrawerOpen()) {
+      <div class="panel-backdrop mobile-only" (click)="filtersDrawerOpen.set(false)"></div>
+    }
+
+    <!-- Zona 3: Panel izquierdo de Filtros -->
+    <aside class="filters-panel" [class.open]="filtersDrawerOpen()">
+      <section class="filter-section agents-section">
+        <div class="section-header-row">
+          <span class="section-label">AGENTES</span>
+          <button
+            type="button"
+            class="link-toggle-all"
+            (click)="toggleAllAgents()"
+          >
+            {{ allAgentsSelected() ? 'Ninguno' : 'Todos' }}
+          </button>
+        </div>
+
+        <div class="search-box">
+          <span class="material-icons search-icon">search</span>
+          <input
+            type="text"
+            [ngModel]="agentSearch()"
+            (ngModelChange)="agentSearch.set($event)"
+            placeholder="Buscar agente..."
+            aria-label="Buscar agente"
+          />
+          @if (agentSearch()) {
+            <button type="button" class="clear-search-btn" (click)="agentSearch.set('')" aria-label="Limpiar búsqueda">
+              <span class="material-icons">close</span>
+            </button>
+          }
+        </div>
+
+        <div class="agents-list">
+          @for (agent of filteredAgentsList(); track agent.id) {
+            <label class="agent-row" [class.unchecked]="!isAgentSelected(agent.id)">
+              <input
+                type="checkbox"
+                class="native-checkbox"
+                [checked]="isAgentSelected(agent.id)"
+                (change)="toggleAgent(agent.id)"
+              />
+              <span
+                class="custom-checkbox"
+                [style.background-color]="isAgentSelected(agent.id) ? agent.color : '#ffffff'"
+                [style.border-color]="agent.color"
+              >
+                @if (isAgentSelected(agent.id)) {
+                  <span class="material-icons check-mark">check</span>
+                }
+              </span>
+
+              <span class="agent-avatar-wrap">
+                <span class="agent-avatar" [style.background-color]="agent.color">
+                  {{ getAgentInitial(agent.name) }}
+                </span>
+                <span
+                  class="presence-dot"
+                  [class.online]="agent.isOnline"
+                  [title]="agent.isOnline ? 'En línea' : 'Desconectado'"
+                ></span>
+              </span>
+
+              <span class="agent-name" [title]="agent.name">{{ agent.name }}</span>
+            </label>
+          } @empty {
+            <div class="empty-agents-msg">
+              @if (loading()) {
+                Cargando agentes...
+              } @else {
+                No se encontraron agentes
+              }
+            </div>
+          }
+        </div>
+      </section>
+
+      <div class="section-divider"></div>
+
+      <section class="filter-section specialty-section">
+        <span class="section-label">ESPECIALIDAD</span>
+        <div class="specialty-chips">
+          <button
+            type="button"
+            class="specialty-chip"
+            [class.active]="selectedSpecialty() === 'Todos'"
+            (click)="selectSpecialty('Todos')"
+          >
+            Todos
+          </button>
+          @for (spec of specialties(); track spec) {
+            <button
+              type="button"
+              class="specialty-chip"
+              [class.active]="selectedSpecialty() === spec"
+              (click)="selectSpecialty(spec)"
+            >
+              {{ spec }}
+            </button>
+          }
+        </div>
+      </section>
+    </aside>
+
+    <!-- Zona 4A: Área principal del Calendario -->
+    <main class="calendar-area">
+      <!-- Barra de controles -->
+      <div class="calendar-toolbar">
+        <div class="toolbar-left">
+          <div class="segmented-control" role="tablist" aria-label="Vista del calendario">
+            <button
+              type="button"
+              role="tab"
+              [attr.aria-selected]="viewMode() === 'day'"
+              [class.active]="viewMode() === 'day'"
+              (click)="setViewMode('day')"
+            >
+              Día
+            </button>
+            <button
+              type="button"
+              role="tab"
+              [attr.aria-selected]="viewMode() === 'week'"
+              [class.active]="viewMode() === 'week'"
+              (click)="setViewMode('week')"
+            >
+              Semana
+            </button>
+            <button
+              type="button"
+              role="tab"
+              [attr.aria-selected]="viewMode() === 'month'"
+              [class.active]="viewMode() === 'month'"
+              (click)="setViewMode('month')"
+            >
+              Mes
+            </button>
+          </div>
+
+          <div class="nav-arrows">
+            <button type="button" class="nav-btn" (click)="navigate(-1)" aria-label="Período anterior">
+              <span class="material-icons">chevron_left</span>
+            </button>
+            <button type="button" class="nav-btn" (click)="navigate(1)" aria-label="Período siguiente">
+              <span class="material-icons">chevron_right</span>
+            </button>
+          </div>
+
+          <button type="button" class="today-btn" (click)="goToday()">Hoy</button>
+
+          <span class="date-range-label">{{ dateRangeLabel() }}</span>
+        </div>
+
+        @if (!isReadOnly) {
+          <button type="button" class="new-shift-btn" (click)="openCreateDrawer()">
+            <span class="material-icons">add</span>
+            <span>Nuevo turno</span>
+          </button>
+        }
+      </div>
+
+      <!-- Fila de 4 tarjetas KPI -->
+      <div class="kpi-strip">
+        <div class="kpi-card">
+          <span class="kpi-icon-box slate">
+            <span class="material-icons">calendar_today</span>
+          </span>
+          <div class="kpi-meta">
+            <span class="kpi-title">Turnos programados</span>
+            <span class="kpi-value dark">{{ kpis().scheduledShifts }}</span>
+          </div>
+        </div>
+
+        <div class="kpi-card">
+          <span class="kpi-icon-box dot-box">
+            <span class="live-green-dot"></span>
+          </span>
+          <div class="kpi-meta">
+            <span class="kpi-title">Agentes activos ahora</span>
+            <span class="kpi-value green">{{ kpis().activeAgentsNow }}</span>
+          </div>
+        </div>
+
+        <div class="kpi-card">
+          <span class="kpi-icon-box blue">
+            <span class="material-icons">done_all</span>
+          </span>
+          <div class="kpi-meta">
+            <span class="kpi-title">Tickets resueltos</span>
+            <span class="kpi-value blue">{{ kpis().resolvedTickets }}</span>
+          </div>
+        </div>
+
+        <div class="kpi-card">
+          <span class="kpi-icon-box orange">
+            <span class="material-icons">warning_amber</span>
+          </span>
+          <div class="kpi-meta">
+            <span class="kpi-title">Alertas activas</span>
+            <span class="kpi-value orange">{{ kpis().activeAlerts }}</span>
+          </div>
+        </div>
+      </div>
+
+      @if (errorMessage()) {
+        <div class="error-strip">
+          <span class="material-icons">error_outline</span>
+          <span>{{ errorMessage() }}</span>
+        </div>
+      }
+
+      <!-- Contenedor del calendario -->
+      <div class="calendar-surface">
+        @if (viewMode() === 'week' || viewMode() === 'day') {
+          <!-- Cabecera de columnas de días -->
+          <div class="timegrid-header" [class.single-day]="viewMode() === 'day'">
+            <div class="time-gutter-head"></div>
+            <div class="day-columns-head" [style.grid-template-columns]="viewMode() === 'day' ? '1fr' : 'repeat(7, minmax(0, 1fr))'">
+              @for (col of visibleDayColumns(); track col.dateStr) {
+                <div class="day-head-cell" [class.today]="col.isToday">
+                  <span class="day-weekday">{{ col.weekdayShort }}</span>
+                  <span class="day-num">{{ col.dayNumber }}</span>
+                </div>
+              }
+            </div>
+          </div>
+
+          <!-- Cuerpo scrolleable con horas y bloques de turno -->
+          <div class="timegrid-scroll">
+            <div class="timegrid-body" [style.height.px]="totalGridHeightPx()">
+              <!-- Eje vertical de horas -->
+              <div class="time-axis">
+                @for (hour of hourLabels(); track hour) {
+                  <div class="hour-label-cell" [style.height.px]="HOUR_HEIGHT_PX">
+                    <span>{{ hour }}</span>
+                  </div>
+                }
+              </div>
+
+              <!-- Grilla de columnas -->
+              <div
+                class="days-grid"
+                [style.grid-template-columns]="viewMode() === 'day' ? '1fr' : 'repeat(7, minmax(0, 1fr))'"
+              >
+                @for (col of visibleDayColumns(); track col.dateStr) {
+                  <div
+                    class="day-column"
+                    [class.today-col]="col.isToday"
+                    (dblclick)="openCreateDrawer(col.dateStr)"
+                  >
+                    <!-- Líneas horizontales por hora -->
+                    @for (hour of hourLabels(); track hour) {
+                      <div class="hour-slot-line" [style.height.px]="HOUR_HEIGHT_PX"></div>
+                    }
+
+                    <!-- Línea de hora actual en tiempo real -->
+                    @if (col.isToday && currentTimeTopPx() !== null) {
+                      <div class="now-line" [style.top.px]="currentTimeTopPx()">
+                        <span class="now-dot"></span>
+                      </div>
+                    }
+
+                    <!-- Bloques de turno posicionados -->
+                    @for (item of positionedShiftsByDate()[col.dateStr] || []; track item.shift.id) {
+                      <button
+                        type="button"
+                        class="shift-block"
+                        [class.selected]="selectedShiftId() === item.shift.id"
+                        [class.compact]="item.compact"
+                        [style.top.px]="item.topPx"
+                        [style.height.px]="item.heightPx"
+                        [style.left.%]="item.leftPercent"
+                        [style.width.%]="item.widthPercent"
+                        [style.background-color]="item.shift.agentColor"
+                        (click)="openDetailDrawer(item.shift, $event)"
+                      >
+                        <div class="shift-block-inner">
+                          <div class="shift-top-line">
+                            <span class="shift-agent-name">{{ item.shift.agentShortName }}</span>
+                            @if (item.shift.isRecurring) {
+                              <span class="material-icons recurring-icon" title="Turno recurrente">repeat</span>
+                            }
+                          </div>
+                          <span class="shift-time">{{ item.shift.startTime }} – {{ item.shift.endTime }}</span>
+
+                          <span class="shift-specialty-pill">{{ item.shift.specialty }}</span>
+
+                          <div class="shift-metrics-row">
+                            <span class="metric-mini" title="Tickets tomados">
+                              <span class="material-icons">inbox</span>
+                              <span>{{ item.shift.metrics.taken }}</span>
+                            </span>
+                            <span class="metric-mini" title="Tickets resueltos">
+                              <span class="material-icons">done_all</span>
+                              <span>{{ item.shift.metrics.resolved }}</span>
+                            </span>
+                            <span class="metric-mini" title="Tickets transferidos">
+                              <span class="material-icons">swap_horiz</span>
+                              <span>{{ item.shift.metrics.transferred }}</span>
+                            </span>
+                          </div>
+
+                          @if (item.shift.alerts.length > 0) {
+                            <div class="shift-alerts-stack">
+                              @for (alert of item.shift.alerts; track alert) {
+                                <div class="shift-alert-band">
+                                  @if (alert === 'HIGH_LOAD') {
+                                    <span class="alert-bolts" aria-hidden="true">⚡⚡</span>
+                                    <span>Carga elevada</span>
+                                  } @else if (alert === 'LOW_RESOLUTION') {
+                                    <span class="material-icons alert-ic">trending_down</span>
+                                    <span>Baja tasa de resolución</span>
+                                  }
+                                </div>
+                              }
+                            </div>
+                          }
+                        </div>
+                      </button>
+                    }
+                  </div>
+                }
+              </div>
+            </div>
+          </div>
+        } @else {
+          <!-- Vista Mensual -->
+          <div class="month-view">
+            <div class="month-weekdays-row">
+              @for (wd of MONTH_WEEKDAY_HEADERS; track wd) {
+                <div class="month-wd-cell">{{ wd }}</div>
+              }
+            </div>
+
+            <div class="month-grid">
+              @for (cell of monthCells(); track $index) {
+                @if (cell) {
+                  <div
+                    class="month-day-cell"
+                    [class.today]="cell.isToday"
+                    (click)="onMonthCellClick(cell.dateStr)"
+                  >
+                    <div class="month-day-num">{{ cell.dayNumber }}</div>
+                    <div class="month-shifts-stack">
+                      @for (sh of shiftsByDate()[cell.dateStr] || []; track sh.id) {
+                        <button
+                          type="button"
+                          class="month-shift-bar"
+                          [class.selected]="selectedShiftId() === sh.id"
+                          [style.background-color]="sh.agentColor"
+                          (click)="openDetailDrawer(sh, $event)"
+                          [title]="sh.agentName + ' (' + sh.startTime + ' – ' + sh.endTime + ') · ' + sh.specialty"
+                        >
+                          <span class="month-bar-text">{{ sh.agentShortName }} {{ sh.startTime }}</span>
+                          @if (sh.alerts.length > 0) {
+                            <span class="material-icons month-alert-icon">warning</span>
+                          }
+                        </button>
+                      }
+                    </div>
+                  </div>
+                } @else {
+                  <div class="month-day-cell empty"></div>
+                }
+              }
+            </div>
+          </div>
+        }
+      </div>
+    </main>
+
+    <!-- Zona 4B: Panel lateral derecho contextual (Drawer) -->
+    @if (drawerMode() !== null) {
+      <aside class="context-drawer" aria-label="Panel lateral de turno">
+        <!-- MODO A: + Nuevo turno -->
+        @if (!isReadOnly && drawerMode() === 'create') {
+          <div class="drawer-header">
+            <h2>Nuevo turno</h2>
+            <button type="button" class="drawer-close-btn" (click)="closeDrawer()" aria-label="Cerrar panel">
+              <span class="material-icons">close</span>
+            </button>
+          </div>
+
+          <form class="drawer-body" (submit)="submitCreateShift($event)">
+            @if (drawerError()) {
+              <div class="drawer-error-box">
+                <span class="material-icons">error_outline</span>
+                <span>{{ drawerError() }}</span>
+              </div>
+            }
+
+            <div class="form-field">
+              <label for="create-agent">Agente <span class="req">*</span></label>
+              <select
+                id="create-agent"
+                name="agentId"
+                [ngModel]="createForm().agentId"
+                (ngModelChange)="onCreateAgentChange($event)"
+                required
+              >
+                <option value="">Seleccioná un agente...</option>
+                @for (agent of agents(); track agent.id) {
+                  <option [value]="agent.id">{{ agent.name }}</option>
+                }
+              </select>
+            </div>
+
+            <div class="form-field">
+              <label for="create-date">Fecha <span class="req">*</span></label>
+              <div class="date-input-wrap">
+                <span class="date-display-text">{{ formatDisplayDateDDMMYYYY(createForm().date) || 'DD/MM/YYYY' }}</span>
+                <input
+                  id="create-date"
+                  type="date"
+                  name="date"
+                  class="native-date-overlay"
+                  [ngModel]="createForm().date"
+                  (ngModelChange)="patchCreateForm({ date: $event })"
+                  required
+                />
+                <span class="material-icons date-cal-icon">calendar_today</span>
+              </div>
+            </div>
+
+            <div class="form-field">
+              <label>Horario <span class="req">*</span></label>
+              <div class="time-range-row">
+                <select
+                  name="startTime"
+                  aria-label="Hora de inicio"
+                  [ngModel]="createForm().startTime"
+                  (ngModelChange)="patchCreateForm({ startTime: $event })"
+                  required
+                >
+                  @for (t of TIME_OPTIONS; track t) {
+                    <option [value]="t">{{ t }}</option>
+                  }
+                </select>
+                <span class="time-arrow">→</span>
+                <select
+                  name="endTime"
+                  aria-label="Hora de fin"
+                  [ngModel]="createForm().endTime"
+                  (ngModelChange)="patchCreateForm({ endTime: $event })"
+                  required
+                >
+                  @for (t of TIME_OPTIONS; track t) {
+                    <option [value]="t">{{ t }}</option>
+                  }
+                </select>
+              </div>
+              <div class="duration-hint" [class.invalid]="createDurationHours() <= 0">
+                @if (createDurationHours() > 0) {
+                  Duración: {{ formatDurationHours(createDurationHours()) }}
+                } @else {
+                  La hora de fin debe ser posterior a la de inicio
+                }
+              </div>
+            </div>
+
+            <div class="form-field">
+              <label for="create-specialty">Especialidad de guardia <span class="req">*</span></label>
+              <select
+                id="create-specialty"
+                name="specialty"
+                [ngModel]="createForm().specialty"
+                (ngModelChange)="patchCreateForm({ specialty: $event })"
+                required
+              >
+                @for (spec of specialties(); track spec) {
+                  <option [value]="spec">{{ spec }}</option>
+                }
+              </select>
+            </div>
+
+            <div class="toggle-field">
+              <span class="toggle-title">Turno recurrente</span>
+              <button
+                type="button"
+                role="switch"
+                class="switch-btn"
+                [attr.aria-checked]="createForm().isRecurring"
+                [class.on]="createForm().isRecurring"
+                (click)="patchCreateForm({ isRecurring: !createForm().isRecurring })"
+              >
+                <span class="switch-thumb"></span>
+              </button>
+            </div>
+
+            <div class="form-field">
+              <div class="label-with-counter">
+                <label for="create-notes">Notas internas</label>
+                <span class="char-counter">{{ 200 - createForm().internalNotes.length }} restantes</span>
+              </div>
+              <textarea
+                id="create-notes"
+                name="internalNotes"
+                rows="3"
+                maxlength="200"
+                placeholder="Indicaciones especiales para este turno..."
+                [ngModel]="createForm().internalNotes"
+                (ngModelChange)="patchCreateForm({ internalNotes: $event })"
+              ></textarea>
+            </div>
+
+            <div class="toggle-field with-help">
+              <div>
+                <span class="toggle-title">Notificar al agente</span>
+                <p class="toggle-help">Se enviará una notificación al iniciar el turno</p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                class="switch-btn"
+                [attr.aria-checked]="createForm().notifyOnStart"
+                [class.on]="createForm().notifyOnStart"
+                (click)="patchCreateForm({ notifyOnStart: !createForm().notifyOnStart })"
+              >
+                <span class="switch-thumb"></span>
+              </button>
+            </div>
+
+            <div class="drawer-footer">
+              <button type="button" class="btn-outline" (click)="closeDrawer()" [disabled]="saving()">
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                class="btn-green"
+                [disabled]="saving() || !createForm().agentId || createDurationHours() <= 0"
+              >
+                {{ saving() ? 'Guardando...' : 'Guardar turno' }}
+              </button>
+            </div>
+          </form>
+        }
+
+        <!-- MODO B: Detalle del turno -->
+        @if (drawerMode() === 'detail' && selectedShift(); as sh) {
+          <div class="drawer-header">
+            <h2>Detalle del turno</h2>
+            <button type="button" class="drawer-close-btn" (click)="closeDrawer()" aria-label="Cerrar panel">
+              <span class="material-icons">close</span>
+            </button>
+          </div>
+
+          <div class="drawer-body detail-body">
+            @if (drawerError()) {
+              <div class="drawer-error-box">
+                <span class="material-icons">error_outline</span>
+                <span>{{ drawerError() }}</span>
+              </div>
+            }
+
+            <!-- Cabecera del agente -->
+            <div class="detail-agent-head">
+              <div class="detail-avatar" [style.background-color]="sh.agentColor">
+                {{ getAgentInitial(sh.agentName) }}
+              </div>
+              <div class="detail-agent-meta">
+                <h3>{{ sh.agentName }}</h3>
+                <div class="detail-badges-row">
+                  <span class="detail-spec-badge">{{ sh.specialty }}</span>
+                  @if (sh.isRecurring) {
+                    <span class="detail-recurring-badge">
+                      <span class="material-icons">repeat</span>
+                      Recurrente
+                    </span>
+                  }
+                </div>
+              </div>
+            </div>
+
+            <!-- Bloque gris claro con 3 columnas: Fecha, Horario, Duración -->
+            <div class="detail-summary-box">
+              <div>
+                <span class="sum-label">Fecha</span>
+                <strong class="sum-val">{{ sh.date }}</strong>
+              </div>
+              <div>
+                <span class="sum-label">Horario</span>
+                <strong class="sum-val">{{ sh.startTime }} – {{ sh.endTime }}</strong>
+              </div>
+              <div>
+                <span class="sum-label">Duración</span>
+                <strong class="sum-val">{{ formatDurationHours(sh.durationHours) }}</strong>
+              </div>
+            </div>
+
+            <!-- Tarjeta Métricas del turno (2x2) -->
+            <div class="metrics-card">
+              <div class="metrics-card-head">
+                <span class="metrics-card-title">Métricas del turno</span>
+                @if (loadingDetail()) {
+                  <span class="material-icons spin mini-spin">sync</span>
+                }
+              </div>
+
+              <div class="metrics-grid">
+                <div class="metric-item">
+                  <span class="material-icons metric-icon dark">inbox</span>
+                  <span class="metric-label">Tickets tomados</span>
+                  <strong class="metric-val dark">{{ sh.metrics.taken }}</strong>
+                </div>
+                <div class="metric-item">
+                  <span class="material-icons metric-icon green">done_all</span>
+                  <span class="metric-label">Resueltos</span>
+                  <strong class="metric-val green">{{ sh.metrics.resolved }}</strong>
+                </div>
+                <div class="metric-item">
+                  <span class="material-icons metric-icon blue">swap_horiz</span>
+                  <span class="metric-label">Transferidos</span>
+                  <strong class="metric-val blue">{{ sh.metrics.transferred }}</strong>
+                </div>
+                <div class="metric-item">
+                  <span class="material-icons metric-icon muted">schedule</span>
+                  <span class="metric-label">Tiempo prom.</span>
+                  <strong class="metric-val muted">
+                    {{ sh.metrics.resolved > 0 ? sh.metrics.avgResolutionMinutes + ' min' : '—' }}
+                  </strong>
+                </div>
+              </div>
+
+              <div class="metrics-footer">
+                {{ formatRelativeActionTime(sh.metrics.lastActionAt) }}
+              </div>
+            </div>
+
+            <!-- Alertas activas en el turno -->
+            @if (sh.alerts.length > 0) {
+              <div class="detail-alerts-box">
+                @for (alert of sh.alerts; track alert) {
+                  <div class="detail-alert-pill" [class.high]="alert === 'HIGH_LOAD'" [class.low]="alert === 'LOW_RESOLUTION'">
+                    @if (alert === 'HIGH_LOAD') {
+                      <span>⚡⚡</span>
+                      <span>Carga elevada de tickets en el turno</span>
+                    } @else {
+                      <span class="material-icons">trending_down</span>
+                      <span>Baja tasa de resolución en el turno</span>
+                    }
+                  </div>
+                }
+              </div>
+            }
+
+            <!-- Notas internas (vista solo lectura) -->
+            @if (isReadOnly && sh.internalNotes) {
+              <div class="detail-notes-readonly">
+                <span class="edit-section-title">Notas internas</span>
+                <p>{{ sh.internalNotes }}</p>
+              </div>
+            }
+
+            <!-- Edición rápida del turno (para el botón Guardar turno al pie, solo owner) -->
+            @if (!isReadOnly) {
+              <div class="detail-edit-section">
+                <span class="edit-section-title">Configuración del turno</span>
+
+                <div class="form-field compact-field">
+                  <label for="edit-date">Fecha</label>
+                  <div class="date-input-wrap">
+                    <span class="date-display-text">{{ formatDisplayDateDDMMYYYY(editForm().date) }}</span>
+                    <input
+                      id="edit-date"
+                      type="date"
+                      class="native-date-overlay"
+                      [ngModel]="editForm().date"
+                      (ngModelChange)="patchEditForm({ date: $event })"
+                    />
+                    <span class="material-icons date-cal-icon">calendar_today</span>
+                  </div>
+                </div>
+
+                <div class="form-field compact-field">
+                  <label>Horario</label>
+                  <div class="time-range-row">
+                    <select
+                      aria-label="Hora de inicio"
+                      [ngModel]="editForm().startTime"
+                      (ngModelChange)="patchEditForm({ startTime: $event })"
+                    >
+                      @for (t of TIME_OPTIONS; track t) {
+                        <option [value]="t">{{ t }}</option>
+                      }
+                    </select>
+                    <span class="time-arrow">→</span>
+                    <select
+                      aria-label="Hora de fin"
+                      [ngModel]="editForm().endTime"
+                      (ngModelChange)="patchEditForm({ endTime: $event })"
+                    >
+                      @for (t of TIME_OPTIONS; track t) {
+                        <option [value]="t">{{ t }}</option>
+                      }
+                    </select>
+                  </div>
+                  <div class="duration-hint" [class.invalid]="editDurationHours() <= 0">
+                    @if (editDurationHours() > 0) {
+                      Duración: {{ formatDurationHours(editDurationHours()) }}
+                    } @else {
+                      La hora de fin debe ser posterior a la de inicio
+                    }
+                  </div>
+                </div>
+
+                <div class="form-field compact-field">
+                  <label for="edit-specialty">Especialidad de guardia</label>
+                  <select
+                    id="edit-specialty"
+                    [ngModel]="editForm().specialty"
+                    (ngModelChange)="patchEditForm({ specialty: $event })"
+                  >
+                    @for (spec of specialties(); track spec) {
+                      <option [value]="spec">{{ spec }}</option>
+                    }
+                  </select>
+                </div>
+
+                <div class="toggle-field compact-toggle">
+                  <span class="toggle-title">Turno recurrente</span>
+                  <button
+                    type="button"
+                    role="switch"
+                    class="switch-btn"
+                    [attr.aria-checked]="editForm().isRecurring"
+                    [class.on]="editForm().isRecurring"
+                    (click)="patchEditForm({ isRecurring: !editForm().isRecurring })"
+                  >
+                    <span class="switch-thumb"></span>
+                  </button>
+                </div>
+
+                <div class="form-field compact-field">
+                  <div class="label-with-counter">
+                    <label for="edit-notes">Notas internas</label>
+                    <span class="char-counter">{{ 200 - editForm().internalNotes.length }} restantes</span>
+                  </div>
+                  <textarea
+                    id="edit-notes"
+                    rows="2"
+                    maxlength="200"
+                    placeholder="Indicaciones especiales para este turno..."
+                    [ngModel]="editForm().internalNotes"
+                    (ngModelChange)="patchEditForm({ internalNotes: $event })"
+                  ></textarea>
+                </div>
+
+                <div class="toggle-field compact-toggle">
+                  <span class="toggle-title">Notificar al agente</span>
+                  <button
+                    type="button"
+                    role="switch"
+                    class="switch-btn"
+                    [attr.aria-checked]="editForm().notifyOnStart"
+                    [class.on]="editForm().notifyOnStart"
+                    (click)="patchEditForm({ notifyOnStart: !editForm().notifyOnStart })"
+                  >
+                    <span class="switch-thumb"></span>
+                  </button>
+                </div>
+              </div>
+
+              @if (confirmDeleteOpen()) {
+                <div class="delete-confirm-box">
+                  <p>¿Seguro que querés eliminar este turno de <strong>{{ sh.agentName }}</strong>?</p>
+                  <div class="delete-confirm-actions">
+                    <button type="button" class="btn-outline small" (click)="confirmDeleteOpen.set(false)" [disabled]="deleting()">
+                      No, volver
+                    </button>
+                    <button type="button" class="btn-danger-solid small" (click)="confirmDeleteShift()" [disabled]="deleting()">
+                      {{ deleting() ? 'Eliminando...' : 'Sí, eliminar' }}
+                    </button>
+                  </div>
+                </div>
+              }
+            }
+          </div>
+
+          <div class="drawer-footer" [class.three-cols]="!isReadOnly">
+            @if (isReadOnly) {
+              <button type="button" class="btn-outline" (click)="closeDrawer()">
+                Cerrar
+              </button>
+            } @else {
+              <button type="button" class="btn-outline" (click)="closeDrawer()" [disabled]="saving() || deleting()">
+                Cancelar
+              </button>
+              <button
+                type="button"
+                class="btn-danger-outline"
+                (click)="confirmDeleteOpen.set(true)"
+                [disabled]="saving() || deleting()"
+              >
+                Eliminar turno
+              </button>
+              <button
+                type="button"
+                class="btn-green"
+                (click)="submitUpdateShift()"
+                [disabled]="saving() || deleting() || editDurationHours() <= 0"
+              >
+                {{ saving() ? 'Guardando...' : 'Guardar turno' }}
+              </button>
+            }
+          </div>
+        }
+      </aside>
+    }
+  </div>
+</div>
