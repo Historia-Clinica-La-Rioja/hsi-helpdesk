@@ -120,6 +120,11 @@ import {
                     <td>
                       <div class="status-stack">
                         <span class="status-badge" [ngClass]="t.status">{{ getStatusLabel(t.status) }}</span>
+                        @if (t.reopened_at) {
+                          <span class="mini-reopened" [title]="'Reabierto el ' + (t.reopened_at | date:'dd/MM/yyyy HH:mm')">
+                            Reabierto {{ t.reopened_at | date:'dd/MM HH:mm' }}
+                          </span>
+                        }
                         @if (!t.has_agent_response && t.status !== 'resuelto') {
                           <span class="mini-warn">Sin respuesta</span>
                         }
@@ -210,6 +215,9 @@ import {
                 <div><label>Estado actual</label><span class="status-badge" [ngClass]="d.status">{{ getStatusLabel(d.status) }}</span></div>
                 <div><label>Prioridad</label><span>{{ d.priority }}</span></div>
                 <div><label>Creado</label><span>{{ d.created_at | date:'dd/MM/yyyy HH:mm' }}</span></div>
+                @if (d.reopened_at) {
+                  <div><label>Reabierto</label><span class="reopened-date-val">{{ d.reopened_at | date:'dd/MM/yyyy HH:mm' }}</span></div>
+                }
                 <div><label>Asignado actualmente</label><span>{{ d.assigned_agent?.name || 'Sin asignar' }}</span></div>
                 <div><label>Resuelto por</label><span>{{ d.resolved_by_agent?.name || 'Pendiente' }}</span></div>
                 <div><label>Tiempo de resolución</label><span>{{ formatDuration(d.resolution_seconds) }}</span></div>
@@ -463,6 +471,8 @@ import {
     .status-badge.transferido { background: #dbeafe; color: #1e40af; }
     .status-badge.reabierto { background: #fce7f3; color: #9d174d; }
     .status-badge.resuelto { background: #e2e8f0; color: #334155; }
+    .mini-reopened { font-size: 10.5px; color: #9d174d; font-weight: 600; }
+    .reopened-date-val { color: #9d174d !important; }
     .mini-warn { font-size: 10.5px; font-weight: 700; color: #b91c1c; background: #fee2e2; padding: 1px 6px; border-radius: 4px; }
 
     .transfer-pill {
@@ -676,14 +686,18 @@ export class OwnerTicketsComponent implements OnInit {
   detailTab = signal<'chat' | 'transfers' | 'events'>('chat');
 
   ngOnInit(): void {
-    const qp = this.route.snapshot.queryParams;
-    if (qp['status']) this.status = qp['status'];
-    if (qp['unassigned'] === 'true') this.unassigned = true;
-    if (qp['unanswered'] === 'true') this.unanswered = true;
-    if (qp['ticketId']) {
-      this.openDetail(qp['ticketId']);
-    }
-    this.loadTickets();
+    this.route.queryParams
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe(qp => {
+        this.status = qp['status'] || '';
+        this.unassigned = qp['unassigned'] === 'true';
+        this.unanswered = qp['unanswered'] === 'true';
+        this.page.set(1);
+        if (qp['ticketId']) {
+          this.openDetail(qp['ticketId']);
+        }
+        this.loadTickets();
+      });
   }
 
   applyFilters(): void {

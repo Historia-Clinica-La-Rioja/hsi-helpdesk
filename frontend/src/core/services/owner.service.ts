@@ -24,6 +24,9 @@ export interface OwnerDashboard {
   pending_reply_tickets: number;
   in_progress_tickets: number;
   transferred_tickets: number;
+  reopened_tickets: number;
+  global_resolution_rate: number;
+  avg_tickets_per_day: number;
   total_transfers: number;
   total_agents: number;
   online_agents: number;
@@ -49,6 +52,7 @@ export interface OwnerTicketSummary {
   assigned_agent?: OwnerAgentRef;
   resolved_by_agent?: OwnerAgentRef;
   resolved_at?: string;
+  reopened_at?: string;
   resolution_seconds?: number;
   transfer_count: number;
   has_agent_response: boolean;
@@ -172,6 +176,7 @@ export interface OwnerAgentMonitor {
   assigned_tickets: number;
   attended_tickets: number;
   resolved_tickets: number;
+  reopened_tickets: number;
   transferred_out_tickets: number;
   transferred_in_tickets: number;
   transfer_button_uses: number;

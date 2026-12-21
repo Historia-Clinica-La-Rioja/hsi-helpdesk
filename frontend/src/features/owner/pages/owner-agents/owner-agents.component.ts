@@ -70,6 +70,7 @@ import {
                   <th class="center">Asignados</th>
                   <th class="center">Atendidos</th>
                   <th class="center">Resueltos</th>
+                  <th class="center">Reabiertos</th>
                   <th class="center">Transf. enviadas</th>
                   <th class="center">Transf. recibidas</th>
                   <th>Tiempo prom. res.</th>
@@ -104,6 +105,9 @@ import {
                     <td class="center">{{ a.assigned_tickets }}</td>
                     <td class="center">{{ a.attended_tickets }}</td>
                     <td class="center"><strong class="green-num">{{ a.resolved_tickets }}</strong></td>
+                    <td class="center">
+                      <span class="reopened-num" [class.has-value]="a.reopened_tickets > 0">{{ a.reopened_tickets }}</span>
+                    </td>
                     <td class="center">{{ a.transferred_out_tickets }}</td>
                     <td class="center">{{ a.transferred_in_tickets }}</td>
                     <td class="nowrap">{{ formatDuration(a.avg_resolution_seconds) }}</td>
@@ -149,6 +153,7 @@ import {
                 <div><label>Asignados</label><strong>{{ act.agent.assigned_tickets }}</strong></div>
                 <div><label>Atendidos</label><strong>{{ act.agent.attended_tickets }}</strong></div>
                 <div><label>Resueltos</label><strong>{{ act.agent.resolved_tickets }}</strong></div>
+                <div><label>Reabiertos</label><strong class="pink-val">{{ act.agent.reopened_tickets }}</strong></div>
                 <div><label>Enviadas</label><strong>{{ act.agent.transferred_out_tickets }}</strong></div>
                 <div><label>Recibidas</label><strong>{{ act.agent.transferred_in_tickets }}</strong></div>
                 <div><label>Promedio res.</label><strong>{{ formatDuration(act.agent.avg_resolution_seconds) }}</strong></div>
@@ -233,6 +238,9 @@ import {
     .nowrap { white-space: nowrap; }
     .muted { color: #94a3b8; font-size: 12.5px; }
     .green-num { color: #15803d; }
+    .reopened-num { color: #94a3b8; font-weight: 600; }
+    .reopened-num.has-value { display: inline-flex; min-width: 24px; justify-content: center; padding: 2px 8px; border-radius: 999px; background: #fce7f3; color: #9d174d; font-weight: 700; }
+    .pink-val { color: #be185d !important; }
 
     .agent-cell { display: flex; flex-direction: column; gap: 2px; }
     .agent-cell span { font-size: 11.5px; color: #64748b; }

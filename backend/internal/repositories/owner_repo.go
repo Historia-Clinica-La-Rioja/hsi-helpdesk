@@ -324,22 +324,65 @@ func (r *ownerRepository) GetDashboard(from, to *time.Time) (*models.OwnerDashbo
 		{Name: "resuelto", Count: statusMap["resuelto"]},
 	}
 
+	var globalResolutionRate float64
+	if totalTickets > 0 {
+		globalResolutionRate = math.Round((float64(statusMap["resuelto"])/float64(totalTickets))*1000) / 10
+	}
+
+	avgTicketsPerDay := calculateAvgTicketsPerDay(totalTickets, from, to, ticketsByDay, now)
+
 	return &models.OwnerDashboardResponse{
-		TotalTickets:        totalTickets,
-		ResolvedTickets:     statusMap["resuelto"],
-		PendingReplyTickets: pendingReplyTickets,
-		InProgressTickets:   statusMap["en_progreso"] + statusMap["reabierto"],
-		TransferredTickets:  statusMap["transferido"],
-		TotalTransfers:      totalTransfers,
-		TotalAgents:         int64(len(agents)),
-		OnlineAgents:        onlineAgents,
-		TotalUsers:          totalUsers,
-		UnassignedTickets:   unassignedTickets,
-		TicketsByStatus:     ticketsByStatus,
-		TicketsByDay:        ticketsByDay,
-		TransfersByDay:      transfersByDay,
-		TopInstitutions:     topInstitutions,
+		TotalTickets:         totalTickets,
+		ResolvedTickets:      statusMap["resuelto"],
+		PendingReplyTickets:  pendingReplyTickets,
+		InProgressTickets:    statusMap["en_progreso"],
+		TransferredTickets:   statusMap["transferido"],
+		ReopenedTickets:      statusMap["reabierto"],
+		GlobalResolutionRate: globalResolutionRate,
+		AvgTicketsPerDay:     avgTicketsPerDay,
+		TotalTransfers:       totalTransfers,
+		TotalAgents:          int64(len(agents)),
+		OnlineAgents:         onlineAgents,
+		TotalUsers:           totalUsers,
+		UnassignedTickets:    unassignedTickets,
+		TicketsByStatus:      ticketsByStatus,
+		TicketsByDay:         ticketsByDay,
+		TransfersByDay:       transfersByDay,
+		TopInstitutions:      topInstitutions,
 	}, nil
+}
+
+func calculateAvgTicketsPerDay(totalTickets int64, from, to *time.Time, ticketsByDay []models.DailyCount, now time.Time) float64 {
+	if totalTickets <= 0 {
+		return 0
+	}
+
+	days := 1.0
+	if from != nil && to != nil {
+		hours := to.Sub(*from).Hours()
+		if hours > 0 {
+			days = math.Max(1, math.Ceil(hours/24.0))
+		}
+	} else if from != nil {
+		hours := now.Sub(*from).Hours()
+		if hours > 0 {
+			days = math.Max(1, math.Ceil(hours/24.0))
+		}
+	} else if len(ticketsByDay) > 0 {
+		if firstDay, err := time.Parse("2006-01-02", ticketsByDay[0].Date); err == nil {
+			todayUTC := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+			diffDays := int(todayUTC.Sub(firstDay).Hours()/24) + 1
+			if diffDays > 0 {
+				days = float64(diffDays)
+			} else {
+				days = float64(len(ticketsByDay))
+			}
+		} else {
+			days = float64(len(ticketsByDay))
+		}
+	}
+
+	return math.Round((float64(totalTickets)/days)*10) / 10
 }
 
 func (r *ownerRepository) aggregateDailyCounts(ctx context.Context, col *mongo.Collection, match bson.M, dateField string) ([]models.DailyCount, error) {
@@ -686,6 +729,7 @@ func (r *ownerRepository) buildTicketSummaries(
 			AssignedAgent:       assignedRef,
 			ResolvedByAgent:     resolvedRef,
 			ResolvedAt:          t.ResolvedAt,
+			ReopenedAt:          t.ReopenedAt,
 			ResolutionSeconds:   resSeconds,
 			TransferCount:       tCount,
 			HasAgentResponse:    hasResp,
@@ -1224,6 +1268,7 @@ func (r *ownerRepository) GetAgentsMonitoring(from, to *time.Time) ([]models.Own
 	now := time.Now().UTC()
 	statsMap := make(map[primitive.ObjectID]*models.OwnerAgentMonitor, len(agents))
 	attendedSets := make(map[primitive.ObjectID]map[primitive.ObjectID]struct{}, len(agents))
+	reopenedSets := make(map[primitive.ObjectID]map[primitive.ObjectID]struct{}, len(agents))
 	resSum := make(map[primitive.ObjectID]int64, len(agents))
 	resCount := make(map[primitive.ObjectID]int64, len(agents))
 
@@ -1240,6 +1285,7 @@ func (r *ownerRepository) GetAgentsMonitoring(from, to *time.Time) ([]models.Own
 			LastActivityAt: a.LastSeenAt,
 		}
 		attendedSets[a.ID] = make(map[primitive.ObjectID]struct{})
+		reopenedSets[a.ID] = make(map[primitive.ObjectID]struct{})
 	}
 
 	updateLastActivity := func(agentID primitive.ObjectID, ts time.Time) {
@@ -1267,11 +1313,23 @@ func (r *ownerRepository) GetAgentsMonitoring(from, to *time.Time) ([]models.Own
 	}
 
 	resolvedTicketSeen := make(map[primitive.ObjectID]struct{})
+	ticketOwnerByID := make(map[primitive.ObjectID]primitive.ObjectID, len(tickets))
 	for _, t := range tickets {
 		if t.AssignedTo != nil {
+			ticketOwnerByID[t.ID] = *t.AssignedTo
 			if st, ok := statsMap[*t.AssignedTo]; ok {
 				st.AssignedTickets++
 				attendedSets[*t.AssignedTo][t.ID] = struct{}{}
+				if t.StateID == ownerStateReopenedID {
+					reopenedSets[*t.AssignedTo][t.ID] = struct{}{}
+				}
+			}
+		} else if t.ResolvedBy != nil {
+			ticketOwnerByID[t.ID] = *t.ResolvedBy
+			if t.StateID == ownerStateReopenedID {
+				if _, ok := statsMap[*t.ResolvedBy]; ok {
+					reopenedSets[*t.ResolvedBy][t.ID] = struct{}{}
+				}
 			}
 		}
 
@@ -1358,6 +1416,15 @@ func (r *ownerRepository) GetAgentsMonitoring(from, to *time.Time) ([]models.Own
 						attendedSets[ev.ActorID][ev.TicketID] = struct{}{}
 					}
 
+				case models.EventTicketReopened:
+					if ownerAgentID, ok := ticketOwnerByID[ev.TicketID]; ok {
+						if _, exists := statsMap[ownerAgentID]; exists {
+							reopenedSets[ownerAgentID][ev.TicketID] = struct{}{}
+						}
+					} else if _, exists := statsMap[ev.ActorID]; exists {
+						reopenedSets[ev.ActorID][ev.TicketID] = struct{}{}
+					}
+
 				case models.EventTicketResolved:
 					if ev.ResolvedByID != nil {
 						if _, already := resolvedTicketSeen[ev.TicketID]; !already {
@@ -1381,6 +1448,7 @@ func (r *ownerRepository) GetAgentsMonitoring(from, to *time.Time) ([]models.Own
 	result := make([]models.OwnerAgentMonitor, 0, len(statsMap))
 	for id, st := range statsMap {
 		st.AttendedTickets = int64(len(attendedSets[id]))
+		st.ReopenedTickets = int64(len(reopenedSets[id]))
 		if resCount[id] > 0 {
 			st.AvgResolutionSeconds = resSum[id] / resCount[id]
 		}

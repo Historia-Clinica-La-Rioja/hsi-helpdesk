@@ -18,6 +18,9 @@ type OwnerDashboardResponse struct {
 	PendingReplyTickets  int64        `json:"pending_reply_tickets"`
 	InProgressTickets    int64        `json:"in_progress_tickets"`
 	TransferredTickets   int64        `json:"transferred_tickets"`
+	ReopenedTickets      int64        `json:"reopened_tickets"`
+	GlobalResolutionRate float64      `json:"global_resolution_rate"`
+	AvgTicketsPerDay     float64      `json:"avg_tickets_per_day"`
 	TotalTransfers       int64        `json:"total_transfers"`
 	TotalAgents          int64        `json:"total_agents"`
 	OnlineAgents         int64        `json:"online_agents"`
@@ -60,6 +63,7 @@ type OwnerTicketSummary struct {
 	AssignedAgent      *OwnerAgentRef  `json:"assigned_agent,omitempty"`
 	ResolvedByAgent    *OwnerAgentRef  `json:"resolved_by_agent,omitempty"`
 	ResolvedAt         *time.Time      `json:"resolved_at,omitempty"`
+	ReopenedAt         *time.Time      `json:"reopened_at,omitempty"`
 	ResolutionSeconds  *int64          `json:"resolution_seconds,omitempty"`
 	TransferCount      int             `json:"transfer_count"`
 	HasAgentResponse   bool            `json:"has_agent_response"`
@@ -184,6 +188,7 @@ type OwnerAgentMonitor struct {
 	AssignedTickets       int64      `json:"assigned_tickets"`
 	AttendedTickets       int64      `json:"attended_tickets"`
 	ResolvedTickets       int64      `json:"resolved_tickets"`
+	ReopenedTickets       int64      `json:"reopened_tickets"`
 	TransferredOutTickets int64      `json:"transferred_out_tickets"`
 	TransferredInTickets  int64      `json:"transferred_in_tickets"`
 	TransferButtonUses    int64      `json:"transfer_button_uses"`

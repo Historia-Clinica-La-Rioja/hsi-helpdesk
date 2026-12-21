@@ -5,19 +5,57 @@ import {
   OnDestroy,
   OnInit,
   ViewChild,
+  computed,
   inject,
   signal
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
-import { RouterLink } from '@angular/router';
+import { Params, RouterLink } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { interval } from 'rxjs';
 import { Chart, registerables } from 'chart.js';
+import { AuthService } from '../../../../core/services/auth.service';
 import { OwnerDashboard, OwnerService, PeriodQuery } from '../../../../core/services/owner.service';
 import { getStatusLabel } from '../../owner-format.utils';
 
 Chart.register(...registerables);
+
+type DashboardKpiId =
+  | 'total_tickets'
+  | 'resolved_tickets'
+  | 'pending_reply_tickets'
+  | 'in_progress_tickets'
+  | 'transferred_tickets'
+  | 'global_resolution_rate'
+  | 'reopened_tickets'
+  | 'online_agents'
+  | 'avg_tickets_per_day'
+  | 'unassigned_tickets';
+
+interface DashboardKpiCard {
+  id: DashboardKpiId;
+  label: string;
+  icon: string;
+  tone: 'slate' | 'green' | 'red' | 'amber' | 'blue' | 'indigo' | 'pink' | 'emerald' | 'purple' | 'orange';
+  route: string;
+  queryParams?: Params;
+  value: string;
+  highlightOnline?: boolean;
+}
+
+const DEFAULT_KPI_ORDER: DashboardKpiId[] = [
+  'total_tickets',
+  'resolved_tickets',
+  'pending_reply_tickets',
+  'in_progress_tickets',
+  'transferred_tickets',
+  'global_resolution_rate',
+  'reopened_tickets',
+  'online_agents',
+  'avg_tickets_per_day',
+  'unassigned_tickets'
+];
 
 @Component({
   selector: 'app-owner-dashboard',
@@ -49,7 +87,7 @@ Chart.register(...registerables);
             </div>
           }
 
-          <button type="button" class="refresh-btn" (click)="loadDashboard()" [disabled]="loading()">
+          <button type="button" class="refresh-btn" (click)="loadDashboard()" [disabled]="loading()" title="Actualizar indicadores">
             <span class="material-icons" [class.spin]="loading()">refresh</span>
           </button>
         </div>
@@ -67,90 +105,41 @@ Chart.register(...registerables);
           <span class="material-icons spin">sync</span>
           <p>Cargando métricas reales desde MongoDB...</p>
         </div>
-      } @else if (dashboard(); as d) {
+      } @else if (dashboard()) {
         <div class="kpi-grid">
-          <a class="kpi-card" routerLink="/owner/tickets">
-            <div class="kpi-icon slate"><span class="material-icons">confirmation_number</span></div>
-            <div class="kpi-body">
-              <span class="kpi-label">Total tickets creados</span>
-              <span class="kpi-value">{{ d.total_tickets }}</span>
-            </div>
-          </a>
-
-          <a class="kpi-card" routerLink="/owner/tickets" [queryParams]="{ status: 'resuelto' }">
-            <div class="kpi-icon green"><span class="material-icons">task_alt</span></div>
-            <div class="kpi-body">
-              <span class="kpi-label">Tickets resueltos</span>
-              <span class="kpi-value">{{ d.resolved_tickets }}</span>
-            </div>
-          </a>
-
-          <a class="kpi-card" routerLink="/owner/tickets" [queryParams]="{ unanswered: 'true' }">
-            <div class="kpi-icon red"><span class="material-icons">mark_email_unread</span></div>
-            <div class="kpi-body">
-              <span class="kpi-label">Pendientes de respuesta</span>
-              <span class="kpi-value">{{ d.pending_reply_tickets }}</span>
-            </div>
-          </a>
-
-          <a class="kpi-card" routerLink="/owner/tickets" [queryParams]="{ status: 'en_progreso' }">
-            <div class="kpi-icon amber"><span class="material-icons">pending_actions</span></div>
-            <div class="kpi-body">
-              <span class="kpi-label">En proceso</span>
-              <span class="kpi-value">{{ d.in_progress_tickets }}</span>
-            </div>
-          </a>
-
-          <a class="kpi-card" routerLink="/owner/tickets" [queryParams]="{ status: 'transferido' }">
-            <div class="kpi-icon blue"><span class="material-icons">forward_to_inbox</span></div>
-            <div class="kpi-body">
-              <span class="kpi-label">Tickets transferidos</span>
-              <span class="kpi-value">{{ d.transferred_tickets }}</span>
-            </div>
-          </a>
-
-          <a class="kpi-card" routerLink="/owner/transfers">
-            <div class="kpi-icon indigo"><span class="material-icons">swap_horiz</span></div>
-            <div class="kpi-body">
-              <span class="kpi-label">Total transferencias</span>
-              <span class="kpi-value">{{ d.total_transfers }}</span>
-            </div>
-          </a>
-
-          <a class="kpi-card" routerLink="/owner/agents">
-            <div class="kpi-icon teal"><span class="material-icons">support_agent</span></div>
-            <div class="kpi-body">
-              <span class="kpi-label">Agentes registrados</span>
-              <span class="kpi-value">{{ d.total_agents }}</span>
-            </div>
-          </a>
-
-          <a class="kpi-card highlight-online" routerLink="/owner/agents">
-            <div class="kpi-icon emerald"><span class="material-icons">wifi</span></div>
-            <div class="kpi-body">
-              <span class="kpi-label">Agentes online</span>
-              <span class="kpi-value">
-                <span class="online-dot"></span>
-                {{ d.online_agents }} / {{ d.total_agents }}
+          @for (card of orderedKpiCards(); track card.id) {
+            <a
+              class="kpi-card"
+              [class.highlight-online]="card.highlightOnline"
+              [class.dragging]="draggingId() === card.id"
+              [class.drag-over]="dragOverId() === card.id && draggingId() !== card.id"
+              [routerLink]="card.route"
+              [queryParams]="card.queryParams"
+              draggable="true"
+              (dragstart)="onDragStart($event, card.id)"
+              (dragover)="onDragOver($event, card.id)"
+              (dragleave)="onDragLeave(card.id)"
+              (drop)="onDrop($event, card.id)"
+              (dragend)="onDragEnd()"
+              (click)="onCardClick($event)"
+            >
+              <span class="drag-grip" title="Arrastrar para mover">
+                <span class="material-icons">drag_indicator</span>
               </span>
-            </div>
-          </a>
-
-          <a class="kpi-card" routerLink="/owner/users">
-            <div class="kpi-icon purple"><span class="material-icons">people</span></div>
-            <div class="kpi-body">
-              <span class="kpi-label">Usuarios registrados</span>
-              <span class="kpi-value">{{ d.total_users }}</span>
-            </div>
-          </a>
-
-          <a class="kpi-card" routerLink="/owner/tickets" [queryParams]="{ unassigned: 'true' }">
-            <div class="kpi-icon orange"><span class="material-icons">person_off</span></div>
-            <div class="kpi-body">
-              <span class="kpi-label">Sin agente asignado</span>
-              <span class="kpi-value">{{ d.unassigned_tickets }}</span>
-            </div>
-          </a>
+              <div class="kpi-icon" [ngClass]="card.tone">
+                <span class="material-icons">{{ card.icon }}</span>
+              </div>
+              <div class="kpi-body">
+                <span class="kpi-label">{{ card.label }}</span>
+                <span class="kpi-value">
+                  @if (card.highlightOnline) {
+                    <span class="online-dot"></span>
+                  }
+                  {{ card.value }}
+                </span>
+              </div>
+            </a>
+          }
         </div>
 
         <div class="charts-grid">
@@ -170,7 +159,7 @@ Chart.register(...registerables);
 
           <div class="chart-card span-3">
             <h3>Instituciones / CAPS con mayor volumen de solicitudes</h3>
-            @if (d.top_institutions.length === 0) {
+            @if (dashboard()!.top_institutions.length === 0) {
               <p class="empty-note">Sin datos de instituciones para el período seleccionado.</p>
             } @else {
               <div class="chart-wrap bar-wrap">
@@ -183,7 +172,7 @@ Chart.register(...registerables);
     </div>
   `,
   styles: [`
-    .page-container { display: flex; flex-direction: column; gap: 22px; }
+    .page-container { display: flex; flex-direction: column; gap: 20px; }
 
     .page-header {
       display: flex;
@@ -308,23 +297,31 @@ Chart.register(...registerables);
       gap: 10px;
     }
 
+    /* Siempre organizado en 5 arriba y 5 abajo en pantallas de escritorio */
     .kpi-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+      grid-template-columns: repeat(5, minmax(0, 1fr));
       gap: 14px;
     }
 
     .kpi-card {
+      position: relative;
       background: #ffffff;
       border: 1px solid #e2e8f0;
       border-radius: 14px;
-      padding: 16px;
+      padding: 15px 14px;
       display: flex;
       align-items: center;
-      gap: 14px;
+      gap: 12px;
       text-decoration: none;
       color: inherit;
-      transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease;
+      cursor: grab;
+      user-select: none;
+      transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease, opacity 0.16s ease;
+    }
+
+    .kpi-card:active {
+      cursor: grabbing;
     }
 
     .kpi-card:hover {
@@ -338,9 +335,40 @@ Chart.register(...registerables);
       background: linear-gradient(135deg, #ffffff 0%, #f0fdf4 100%);
     }
 
+    .kpi-card.dragging {
+      opacity: 0.45;
+      transform: scale(0.98);
+    }
+
+    .kpi-card.drag-over {
+      border-color: #0f766e;
+      box-shadow: 0 0 0 2px rgba(15, 118, 110, 0.22), 0 8px 20px rgba(15, 23, 42, 0.08);
+      transform: translateY(-2px);
+    }
+
+    .drag-grip {
+      position: absolute;
+      top: 7px;
+      right: 7px;
+      color: #cbd5e1;
+      display: inline-flex;
+      opacity: 0.55;
+      transition: opacity 0.15s ease, color 0.15s ease;
+      pointer-events: none;
+    }
+
+    .kpi-card:hover .drag-grip {
+      opacity: 1;
+      color: #64748b;
+    }
+
+    .drag-grip .material-icons {
+      font-size: 16px;
+    }
+
     .kpi-icon {
-      width: 44px;
-      height: 44px;
+      width: 42px;
+      height: 42px;
       border-radius: 12px;
       display: flex;
       align-items: center;
@@ -354,29 +382,40 @@ Chart.register(...registerables);
     .kpi-icon.amber { background: #fef3c7; color: #b45309; }
     .kpi-icon.blue { background: #dbeafe; color: #1d4ed8; }
     .kpi-icon.indigo { background: #e0e7ff; color: #4338ca; }
-    .kpi-icon.teal { background: #ccfbf1; color: #0f766e; }
+    .kpi-icon.pink { background: #fce7f3; color: #be185d; }
     .kpi-icon.emerald { background: #d1fae5; color: #047857; }
     .kpi-icon.purple { background: #f3e8ff; color: #7e22ce; }
     .kpi-icon.orange { background: #ffedd5; color: #c2410c; }
 
-    .kpi-body { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-    .kpi-label { font-size: 12px; color: #64748b; font-weight: 500; }
+    .kpi-body { display: flex; flex-direction: column; gap: 3px; min-width: 0; padding-right: 12px; }
+    .kpi-label {
+      font-size: 11.5px;
+      color: #64748b;
+      font-weight: 500;
+      line-height: 1.25;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
     .kpi-value {
       font-family: var(--font-heading, sans-serif);
-      font-size: 24px;
+      font-size: 22px;
       font-weight: 700;
       color: #0f172a;
       display: inline-flex;
       align-items: center;
-      gap: 8px;
+      gap: 7px;
+      white-space: nowrap;
     }
 
     .online-dot {
-      width: 10px;
-      height: 10px;
+      width: 9px;
+      height: 9px;
       border-radius: 50%;
       background: #16a34a;
-      box-shadow: 0 0 0 4px rgba(22, 163, 74, 0.18);
+      box-shadow: 0 0 0 3px rgba(22, 163, 74, 0.18);
+      flex-shrink: 0;
     }
 
     .charts-grid {
@@ -411,7 +450,20 @@ Chart.register(...registerables);
     .bar-wrap { height: 280px; }
     .empty-note { color: #64748b; font-size: 13px; margin: 12px 0; }
 
+    @media (max-width: 1240px) {
+      .kpi-grid {
+        grid-template-columns: repeat(5, minmax(0, 1fr));
+        gap: 10px;
+      }
+      .kpi-card {
+        padding: 12px 10px;
+        gap: 10px;
+      }
+      .kpi-value { font-size: 19px; }
+    }
+
     @media (max-width: 1080px) {
+      .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .charts-grid { grid-template-columns: 1fr; }
       .span-2, .span-3 { grid-column: span 1; }
     }
@@ -419,6 +471,7 @@ Chart.register(...registerables);
 })
 export class OwnerDashboardComponent implements OnInit, OnDestroy {
   private readonly ownerService = inject(OwnerService);
+  private readonly authService = inject(AuthService);
   private readonly destroyRef = inject(DestroyRef);
 
   @ViewChild('statusChart') statusChartRef?: ElementRef<HTMLCanvasElement>;
@@ -432,11 +485,115 @@ export class OwnerDashboardComponent implements OnInit, OnDestroy {
   customFrom = '';
   customTo = '';
 
+  // Orden personalizado de las 10 tarjetas (persistido por usuario)
+  kpiOrder = signal<DashboardKpiId[]>([...DEFAULT_KPI_ORDER]);
+  draggingId = signal<DashboardKpiId | null>(null);
+  dragOverId = signal<DashboardKpiId | null>(null);
+  private suppressClickUntil = 0;
+
+  orderedKpiCards = computed<DashboardKpiCard[]>(() => {
+    const d = this.dashboard();
+    if (!d) return [];
+
+    const cardMap: Record<DashboardKpiId, DashboardKpiCard> = {
+      total_tickets: {
+        id: 'total_tickets',
+        label: 'Total tickets creados',
+        icon: 'confirmation_number',
+        tone: 'slate',
+        route: '/owner/tickets',
+        value: String(d.total_tickets)
+      },
+      resolved_tickets: {
+        id: 'resolved_tickets',
+        label: 'Tickets resueltos',
+        icon: 'task_alt',
+        tone: 'green',
+        route: '/owner/tickets',
+        queryParams: { status: 'resuelto' },
+        value: String(d.resolved_tickets)
+      },
+      pending_reply_tickets: {
+        id: 'pending_reply_tickets',
+        label: 'Pendientes de respuesta',
+        icon: 'mark_email_unread',
+        tone: 'red',
+        route: '/owner/tickets',
+        queryParams: { unanswered: 'true' },
+        value: String(d.pending_reply_tickets)
+      },
+      in_progress_tickets: {
+        id: 'in_progress_tickets',
+        label: 'En proceso',
+        icon: 'pending_actions',
+        tone: 'amber',
+        route: '/owner/tickets',
+        queryParams: { status: 'en_progreso' },
+        value: String(d.in_progress_tickets)
+      },
+      transferred_tickets: {
+        id: 'transferred_tickets',
+        label: 'Tickets transferidos',
+        icon: 'forward_to_inbox',
+        tone: 'blue',
+        route: '/owner/tickets',
+        queryParams: { status: 'transferido' },
+        value: String(d.transferred_tickets)
+      },
+      global_resolution_rate: {
+        id: 'global_resolution_rate',
+        label: 'Tasa de resolución global',
+        icon: 'verified',
+        tone: 'indigo',
+        route: '/owner/performance',
+        value: `${this.formatDecimal(d.global_resolution_rate)}%`
+      },
+      reopened_tickets: {
+        id: 'reopened_tickets',
+        label: 'Tickets reabiertos',
+        icon: 'replay',
+        tone: 'pink',
+        route: '/owner/tickets',
+        queryParams: { status: 'reabierto' },
+        value: String(d.reopened_tickets)
+      },
+      online_agents: {
+        id: 'online_agents',
+        label: 'Agentes online',
+        icon: 'wifi',
+        tone: 'emerald',
+        route: '/owner/agents',
+        value: `${d.online_agents} / ${d.total_agents}`,
+        highlightOnline: true
+      },
+      avg_tickets_per_day: {
+        id: 'avg_tickets_per_day',
+        label: 'Promedio tickets / día',
+        icon: 'show_chart',
+        tone: 'purple',
+        route: '/owner/tickets',
+        value: this.formatDecimal(d.avg_tickets_per_day)
+      },
+      unassigned_tickets: {
+        id: 'unassigned_tickets',
+        label: 'Sin agente asignado',
+        icon: 'person_off',
+        tone: 'orange',
+        route: '/owner/tickets',
+        queryParams: { unassigned: 'true' },
+        value: String(d.unassigned_tickets)
+      }
+    };
+
+    return this.kpiOrder().map(id => cardMap[id]);
+  });
+
   private statusChart?: Chart;
   private timelineChart?: Chart;
   private institutionsChart?: Chart;
 
   ngOnInit(): void {
+    this.restoreKpiOrder();
     this.loadDashboard();
 
     // Actualización periódica para mantener online_agents y contadores al día
@@ -482,6 +639,111 @@ export class OwnerDashboardComponent implements OnInit, OnDestroy {
           this.errorMessage.set(err.error?.error || 'No se pudieron cargar los indicadores del dashboard.');
         }
       });
+  }
+
+  // --- Drag & drop para reordenar las 10 pastillas (siempre 5 arriba y 5 abajo) ---
+
+  onDragStart(event: DragEvent, id: DashboardKpiId): void {
+    this.draggingId.set(id);
+    if (event.dataTransfer) {
+      event.dataTransfer.effectAllowed = 'move';
+      event.dataTransfer.setData('text/plain', id);
+    }
+  }
+
+  onDragOver(event: DragEvent, targetId: DashboardKpiId): void {
+    event.preventDefault();
+    if (event.dataTransfer) {
+      event.dataTransfer.dropEffect = 'move';
+    }
+    if (this.draggingId() && this.draggingId() !== targetId) {
+      this.dragOverId.set(targetId);
+    }
+  }
+
+  onDragLeave(targetId: DashboardKpiId): void {
+    if (this.dragOverId() === targetId) {
+      this.dragOverId.set(null);
+    }
+  }
+
+  onDrop(event: DragEvent, targetId: DashboardKpiId): void {
+    event.preventDefault();
+    const sourceId = this.draggingId() || (event.dataTransfer?.getData('text/plain') as DashboardKpiId | null);
+    this.dragOverId.set(null);
+    this.draggingId.set(null);
+    this.suppressClickUntil = Date.now() + 250;
+
+    if (!sourceId || sourceId === targetId) return;
+
+    const current = [...this.kpiOrder()];
+    const fromIdx = current.indexOf(sourceId);
+    const toIdx = current.indexOf(targetId);
+    if (fromIdx === -1 || toIdx === -1) return;
+
+    const [moved] = current.splice(fromIdx, 1);
+    current.splice(toIdx, 0, moved);
+    this.kpiOrder.set(current);
+    this.saveKpiOrder(current);
+  }
+
+  onDragEnd(): void {
+    this.draggingId.set(null);
+    this.dragOverId.set(null);
+    this.suppressClickUntil = Date.now() + 200;
+  }
+
+  onCardClick(event: MouseEvent): void {
+    if (Date.now() < this.suppressClickUntil) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+  }
+
+  private getStorageKey(): string {
+    const u = this.authService.currentUser();
+    const userKey = u?.id || u?.username || 'default';
+    return `hsi_owner_dashboard_kpi_order_${userKey}`;
+  }
+
+  private restoreKpiOrder(): void {
+    if (typeof localStorage === 'undefined') return;
+    try {
+      const raw = localStorage.getItem(this.getStorageKey());
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return;
+
+      const validSet = new Set<DashboardKpiId>(DEFAULT_KPI_ORDER);
+      const cleaned: DashboardKpiId[] = [];
+      for (const item of parsed) {
+        if (typeof item === 'string' && validSet.has(item as DashboardKpiId) && !cleaned.includes(item as DashboardKpiId)) {
+          cleaned.push(item as DashboardKpiId);
+        }
+      }
+      for (const fallbackId of DEFAULT_KPI_ORDER) {
+        if (!cleaned.includes(fallbackId)) {
+          cleaned.push(fallbackId);
+        }
+      }
+      this.kpiOrder.set(cleaned);
+    } catch {
+      this.kpiOrder.set([...DEFAULT_KPI_ORDER]);
+    }
+  }
+
+  private saveKpiOrder(order: DashboardKpiId[]): void {
+    if (typeof localStorage === 'undefined') return;
+    try {
+      localStorage.setItem(this.getStorageKey(), JSON.stringify(order));
+    } catch {
+      // Ignorar errores de cuota de almacenamiento
+    }
+  }
+
+  private formatDecimal(value?: number | null): string {
+    const n = Number(value || 0);
+    return Number.isInteger(n) ? String(n) : n.toFixed(1).replace('.', ',');
   }
 
   private renderCharts(data: OwnerDashboard): void {

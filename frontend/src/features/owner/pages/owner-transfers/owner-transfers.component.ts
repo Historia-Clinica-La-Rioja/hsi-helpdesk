@@ -232,6 +232,7 @@ Chart.register(...registerables);
                   <tr>
                     <th>Fecha y hora</th>
                     <th>Ticket</th>
+                    <th>Estado</th>
                     <th>Origen</th>
                     <th>Destino</th>
                     <th>Motivo</th>
@@ -248,6 +249,9 @@ Chart.register(...registerables);
                           {{ shortId(h.ticket_id) }}
                         </a>
                         <div class="sub">{{ h.ticket_title }}</div>
+                      </td>
+                      <td>
+                        <span class="status-badge" [ngClass]="h.ticket_status">{{ getStatusLabel(h.ticket_status) }}</span>
                       </td>
                       <td>{{ h.from_agent?.name || '—' }}</td>
                       <td><strong>{{ h.to_agent?.name || '—' }}</strong></td>
