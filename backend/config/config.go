@@ -2,26 +2,52 @@ package config
 
 import (
 	"os"
+	"strconv"
+	"strings"
 
 	"github.com/joho/godotenv"
 )
 
 type Config struct {
-	MongoURI   string
-	MongoDB    string
-	ServerPort string
-	HsiApiUrl  string
+	MongoURI      string
+	MongoDB       string
+	ServerPort    string
+	HsiApiUrl     string
+	EmailEnabled  bool
+	SMTPHost      string
+	SMTPPort      int
+	SMTPUser      string
+	SMTPPass      string
+	SMTPFromName  string
+	SMTPFromEmail string
+	SMTPCheckMX   bool
+	AppPublicURL  string
 }
 
 func LoadConfig() *Config {
-
 	_ = godotenv.Load()
 
+	smtpPort := 587
+	if rawPort := getEnv("SMTP_PORT", "587"); rawPort != "" {
+		if parsed, err := strconv.Atoi(rawPort); err == nil && parsed > 0 {
+			smtpPort = parsed
+		}
+	}
+
 	cfg := &Config{
-		MongoURI:   getEnv("MONGO_URI", "mongodb://localhost:27017"),
-		MongoDB:    getEnv("MONGO_DB", "hsi_tickets"),
-		ServerPort: getEnv("SERVER_PORT", "8080"),
-		HsiApiUrl:  getEnv("HSI_API_URL", "http://host.docker.internal:8080/api/account/info"),
+		MongoURI:      getEnv("MONGO_URI", "mongodb://localhost:27017"),
+		MongoDB:       getEnv("MONGO_DB", "hsi_tickets"),
+		ServerPort:    getEnv("SERVER_PORT", "8080"),
+		HsiApiUrl:     getEnv("HSI_API_URL", "http://host.docker.internal:8080/api/account/info"),
+		EmailEnabled:  strings.EqualFold(getEnv("EMAIL_ENABLED", "false"), "true"),
+		SMTPHost:      getEnv("SMTP_HOST", ""),
+		SMTPPort:      smtpPort,
+		SMTPUser:      getEnv("SMTP_USER", ""),
+		SMTPPass:      getEnv("SMTP_PASS", ""),
+		SMTPFromName:  getEnv("SMTP_FROM_NAME", "Soporte HSI La Rioja"),
+		SMTPFromEmail: getEnv("SMTP_FROM_EMAIL", ""),
+		SMTPCheckMX:   strings.EqualFold(getEnv("SMTP_CHECK_MX", "false"), "true"),
+		AppPublicURL:  strings.TrimRight(getEnv("APP_PUBLIC_URL", "http://localhost:4200"), "/"),
 	}
 
 	return cfg
@@ -29,7 +55,9 @@ func LoadConfig() *Config {
 
 func getEnv(key, defaultValue string) string {
 	if value, exists := os.LookupEnv(key); exists {
-		return value
+		if trimmed := strings.TrimSpace(value); trimmed != "" {
+			return trimmed
+		}
 	}
 	return defaultValue
 }

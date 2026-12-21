@@ -73,18 +73,39 @@ type TicketService interface {
 }
 
 type ticketService struct {
-	ticketRepo repositories.TicketRepository
+	ticketRepo   repositories.TicketRepository
+	emailService EmailService
 }
 
-func NewTicketService(ticketRepo repositories.TicketRepository) TicketService {
+func NewTicketService(ticketRepo repositories.TicketRepository, emailSvc ...EmailService) TicketService {
+	var es EmailService
+	if len(emailSvc) > 0 {
+		es = emailSvc[0]
+	}
 	return &ticketService{
-		ticketRepo: ticketRepo,
+		ticketRepo:   ticketRepo,
+		emailService: es,
 	}
 }
 
 func (s *ticketService) CreateTicket(createdBy primitive.ObjectID, req *models.APITicket) (*models.APITicket, error) {
 	if len(req.Tags) < 1 || len(req.Tags) > 5 {
 		return nil, errors.New("el ticket debe tener entre 1 y 5 etiquetas")
+	}
+
+	var contactEmail string
+	if s.emailService != nil {
+		validEmail, err := s.emailService.ValidateEmail(req.ContactEmail)
+		if err != nil {
+			return nil, err
+		}
+		contactEmail = validEmail
+	} else if strings.TrimSpace(req.ContactEmail) != "" {
+		validEmail, err := ValidateEmailFormat(req.ContactEmail)
+		if err != nil {
+			return nil, err
+		}
+		contactEmail = validEmail
 	}
 
 	inst, err := s.ticketRepo.FindOrCreateInstitutionByName(req.Institution)
@@ -114,19 +135,20 @@ func (s *ticketService) CreateTicket(createdBy primitive.ObjectID, req *models.A
 
 	now := time.Now()
 	dbTicket := &models.DBTicket{
-		ID:          primitive.NewObjectID(),
-		Title:       req.Title,
-		Body:        req.Description,
-		CreatedBy:   createdBy,
-		AssignedTo:  nil,
-		Institution: inst.ID,
-		Attachments: attachments,
-		Tags:        tagIDs,
-		CreatedAt:   now,
-		UpdatedAt:   now,
-		PriorityID:  priorityID,
-		StateID:     StateNameToID["abierto"],
-		EditCount:   0,
+		ID:           primitive.NewObjectID(),
+		Title:        req.Title,
+		Body:         req.Description,
+		CreatedBy:    createdBy,
+		AssignedTo:   nil,
+		Institution:  inst.ID,
+		Attachments:  attachments,
+		Tags:         tagIDs,
+		ContactEmail: contactEmail,
+		CreatedAt:    now,
+		UpdatedAt:    now,
+		PriorityID:   priorityID,
+		StateID:      StateNameToID["abierto"],
+		EditCount:    0,
 	}
 
 	if err := s.ticketRepo.Create(dbTicket); err != nil {
@@ -141,6 +163,10 @@ func (s *ticketService) CreateTicket(createdBy primitive.ObjectID, req *models.A
 	}
 
 	s.recordAuditAsync(dbTicket.ID, createdBy, fmt.Sprintf("Usuario %s creó el ticket desde %s", fullName, inst.Name))
+
+	if s.emailService != nil && contactEmail != "" {
+		s.emailService.NotifyTicketCreated(dbTicket.ID, createdBy, contactEmail, dbTicket.Title, dbTicket.CreatedAt)
+	}
 
 	tagMap := s.getTagMap()
 	resolvedTags := make([]string, 0, len(dbTicket.Tags))
@@ -161,6 +187,7 @@ func (s *ticketService) CreateTicket(createdBy primitive.ObjectID, req *models.A
 	req.EditCount = dbTicket.EditCount
 	req.Tags = resolvedTags
 	req.Attachments = attachments
+	req.ContactEmail = contactEmail
 
 	return req, nil
 }
@@ -392,6 +419,7 @@ func (s *ticketService) AddMessage(userObjectID primitive.ObjectID, role string,
 		Role:        roleLower,
 		Text:        text,
 		Attachments: cleanAttachments,
+		IsInternal:  false,
 		SentAt:      now,
 	}
 	if err := s.ticketRepo.InsertMessage(dbMsg); err != nil {
@@ -411,6 +439,24 @@ func (s *ticketService) AddMessage(userObjectID primitive.ObjectID, role string,
 		}
 	}
 	s.recordAuditAsync(ticketID, userObjectID, auditDesc)
+
+	// Notificar por correo solo en respuestas públicas de soporte
+	if s.emailService != nil && isSupportRole(roleLower) && !dbMsg.IsInternal {
+		if recipient := s.resolveTicketRecipientEmail(dbT); recipient != "" {
+			agentName := formatUserDisplayName(user, "Agente de Soporte", true)
+			s.emailService.NotifyAgentReply(
+				dbT.ID,
+				dbMsg.ID,
+				userObjectID,
+				recipient,
+				dbT.Title,
+				agentName,
+				dbMsg.Text,
+				len(dbMsg.Attachments),
+				dbMsg.SentAt,
+			)
+		}
+	}
 
 	apiMsg := &models.APIMessage{
 		ID:          dbMsg.ID.Hex(),
@@ -722,7 +768,31 @@ func (s *ticketService) ConfirmClose(userObjectID primitive.ObjectID, role strin
 		SentAt:      time.Now(),
 	})
 
-	return s.buildFullAPITicket(dbT), nil
+	apiTicket := s.buildFullAPITicket(dbT)
+
+	if s.emailService != nil && dbT.ResolvedAt != nil {
+		if recipient := s.resolveTicketRecipientEmail(dbT); recipient != "" {
+			resolverName := "Equipo de Soporte HSI"
+			if dbT.ResolvedBy != nil {
+				resolverName = s.resolveUserDisplayName(*dbT.ResolvedBy, resolverName, true)
+			} else if apiTicket.AgentName != "" {
+				resolverName = apiTicket.AgentName
+			}
+
+			s.emailService.NotifyTicketResolved(
+				dbT.ID,
+				userObjectID,
+				recipient,
+				dbT.Title,
+				apiTicket.Tags,
+				resolverName,
+				dbT.CreatedAt,
+				*dbT.ResolvedAt,
+			)
+		}
+	}
+
+	return apiTicket, nil
 }
 
 func (s *ticketService) RejectClose(userObjectID primitive.ObjectID, role string, ticketID primitive.ObjectID) (*models.APITicket, error) {
@@ -837,6 +907,21 @@ func (s *ticketService) ChangeTicketPriority(userObjectID primitive.ObjectID, ro
 
 // --- Helpers internos ---
 
+func (s *ticketService) resolveTicketRecipientEmail(dbT *models.DBTicket) string {
+	if dbT == nil {
+		return ""
+	}
+	if valid, err := ValidateEmailFormat(dbT.ContactEmail); err == nil {
+		return valid
+	}
+	if user, err := s.ticketRepo.FindUserByID(dbT.CreatedBy); err == nil && user != nil {
+		if valid, err := ValidateEmailFormat(user.Username); err == nil {
+			return valid
+		}
+	}
+	return ""
+}
+
 func (s *ticketService) buildFullAPITicket(dbT *models.DBTicket) *models.APITicket {
 	var (
 		tagMap    map[primitive.ObjectID]string
@@ -903,6 +988,7 @@ func (s *ticketService) populateAPITicket(
 		Description:     dbT.Body,
 		UserID:          "Usuario General",
 		CreatorName:     "Usuario General",
+		ContactEmail:    dbT.ContactEmail,
 		Institution:     dbT.Institution.Hex(),
 		Priority:        "Media",
 		Status:          "abierto",

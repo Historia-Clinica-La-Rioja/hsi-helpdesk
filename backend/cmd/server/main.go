@@ -16,9 +16,11 @@ import (
 	"github.com/Historia-Clinica-La-Rioja/hsi-helpdesk/config"
 	"github.com/Historia-Clinica-La-Rioja/hsi-helpdesk/internal/handlers"
 	"github.com/Historia-Clinica-La-Rioja/hsi-helpdesk/internal/middleware"
+	"github.com/Historia-Clinica-La-Rioja/hsi-helpdesk/internal/models"
 	"github.com/Historia-Clinica-La-Rioja/hsi-helpdesk/internal/repositories"
 	"github.com/Historia-Clinica-La-Rioja/hsi-helpdesk/internal/services"
 	"github.com/gin-gonic/gin"
+	"go.mongodb.org/mongo-driver/bson/primitive"
 )
 
 const (
@@ -47,9 +49,33 @@ func main() {
 	institutionRepo := repositories.NewInstitutionRepository(db)
 	priorityRepo := repositories.NewPriorityRepository(db)
 	faqRepo := repositories.NewFaqRepository(db)
+	emailRepo := repositories.NewEmailRepository(db)
+
+	emailRepo.EnsureIndexes(context.Background())
+
+	emailSvc := services.NewEmailService(services.EmailConfig{
+		Enabled:   cfg.EmailEnabled,
+		Host:      cfg.SMTPHost,
+		Port:      cfg.SMTPPort,
+		Username:  cfg.SMTPUser,
+		Password:  cfg.SMTPPass,
+		FromName:  cfg.SMTPFromName,
+		FromEmail: cfg.SMTPFromEmail,
+		PublicURL: cfg.AppPublicURL,
+		CheckMX:   cfg.SMTPCheckMX,
+	}, emailRepo, func(ticketID, userID primitive.ObjectID, desc string) {
+		_ = ticketRepo.InsertAuditLog(&models.AuditLog{
+			ID:          primitive.NewObjectID(),
+			TicketID:    ticketID,
+			UserID:      userID,
+			Type:        "EMAIL",
+			Description: desc,
+			InsertedAt:  time.Now().UTC(),
+		})
+	})
 
 	h := appHandlers{
-		ticket:      handlers.NewTicketHandler(services.NewTicketService(ticketRepo)),
+		ticket:      handlers.NewTicketHandler(services.NewTicketService(ticketRepo, emailSvc)),
 		auth:        handlers.NewAuthHandler(services.NewAuthService(userRepo, cfg.HsiApiUrl)),
 		institution: handlers.NewInstitutionHandler(institutionRepo),
 		priority:    handlers.NewPriorityHandler(priorityRepo),
@@ -71,6 +97,7 @@ func main() {
 	defer stop()
 
 	h.attachment.StartCleanupWorker(ctx)
+	emailSvc.StartWorker(ctx)
 
 	go func() {
 		log.Printf("Servidor iniciado en el puerto %s", cfg.ServerPort)

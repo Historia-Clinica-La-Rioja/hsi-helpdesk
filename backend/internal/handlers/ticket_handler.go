@@ -27,6 +27,7 @@ type CreateTicketRequest struct {
 	Priority    string   `json:"priority"`
 	Tags        []string `json:"tags"`
 	Attachments []string `json:"attachments"`
+	Email       string   `json:"email" binding:"required"`
 }
 
 type UpdateTicketRequest struct {
@@ -65,23 +66,36 @@ func (h *TicketHandler) CreateTicket(c *gin.Context) {
 		return
 	}
 
+	validEmail, err := services.ValidateEmailFormat(req.Email)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
 	priority := req.Priority
 	if priority == "" {
 		priority = "Media"
 	}
 
 	apiTicket := &models.APITicket{
-		Title:       req.Title,
-		Description: req.Description,
-		Institution: req.Institution,
-		Priority:    priority,
-		Tags:        req.Tags,
-		Attachments: req.Attachments,
+		Title:        req.Title,
+		Description:  req.Description,
+		Institution:  req.Institution,
+		Priority:     priority,
+		Tags:         req.Tags,
+		Attachments:  req.Attachments,
+		ContactEmail: validEmail,
 	}
 
 	created, err := h.ticketService.CreateTicket(userObjID, apiTicket)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Error al crear ticket: " + err.Error()})
+		errMsg := err.Error()
+		lower := strings.ToLower(errMsg)
+		if strings.Contains(lower, "correo") || strings.Contains(lower, "etiquetas") {
+			c.JSON(http.StatusBadRequest, gin.H{"error": errMsg})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Error al crear ticket: " + errMsg})
 		return
 	}
 

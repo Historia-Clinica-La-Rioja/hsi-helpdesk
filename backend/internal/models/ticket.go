@@ -28,6 +28,7 @@ type DBTicket struct {
 	CloseRequestedBy *primitive.ObjectID  `bson:"close_requested_by,omitempty" json:"close_requested_by,omitempty"`
 	CloseRejectedAt  *time.Time           `bson:"close_rejected_at,omitempty" json:"close_rejected_at,omitempty"`
 	ResolvedBy       *primitive.ObjectID  `bson:"resolved_by,omitempty" json:"resolved_by,omitempty"`
+	ContactEmail     string               `bson:"contact_email,omitempty" json:"contact_email,omitempty"`
 }
 
 type DBMessage struct {
@@ -38,6 +39,7 @@ type DBMessage struct {
 	Text        string             `bson:"text" json:"text"`
 	Attachments []string           `bson:"attachments" json:"attachments"`
 	SentAt      time.Time          `bson:"sent_at" json:"sent_at"`
+	IsInternal  bool               `bson:"is_internal,omitempty" json:"is_internal,omitempty"`
 }
 
 type AuditLog struct {
@@ -87,6 +89,7 @@ type APITicket struct {
 	ResolvedBy       string       `json:"resolved_by,omitempty"`
 	CreatorName      string       `json:"creator_name,omitempty"`
 	CreatorEmail     string       `json:"creator_email,omitempty"`
+	ContactEmail     string       `json:"contact_email,omitempty"`
 }
 
 type APIMessage struct {
