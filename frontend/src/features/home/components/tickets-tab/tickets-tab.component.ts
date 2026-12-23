@@ -1,4 +1,3 @@
-
 import {
   Component,
   Output,
@@ -34,6 +33,7 @@ import { AuthService } from '../../../../core/services/auth.service';
 import { TransferTicketModalComponent } from './modals/transfer-ticket-modal.component';
 import { KbShortcutModalComponent } from './modals/kb-shortcut-modal.component';
 import { AttachmentViewerComponent } from '../../../../shared/components/attachment-viewer/attachment-viewer.component';
+import { EmailVerificationModalComponent } from '../../../../shared/components/email-verification-modal/email-verification-modal.component';
 
 type ViewMode = 'create' | 'list' | 'detail' | 'archived';
 type StatusFilter = 'todos' | 'abierto' | 'en_progreso' | 'reabierto' | 'transferido' | 'resuelto';
@@ -45,9 +45,6 @@ const PRIORITY_WEIGHTS: Record<string, number> = {
   Media: 2,
   Baja: 1
 };
-
-const STRICT_EMAIL_REGEX =
-  /^[a-zA-Z0-9_%+-]+(?:\.[a-zA-Z0-9_%+-]+)*@[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*\.[a-zA-Z]{2,63}$/;
 
 const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
 const ALLOWED_UPLOAD_EXTS = new Set([
@@ -69,7 +66,8 @@ const ALLOWED_UPLOAD_EXTS = new Set([
     MatIconModule,
     TransferTicketModalComponent,
     KbShortcutModalComponent,
-    AttachmentViewerComponent
+    AttachmentViewerComponent,
+    EmailVerificationModalComponent
   ],
   template: `
     <div class="tickets-container">
@@ -117,30 +115,39 @@ const ALLOWED_UPLOAD_EXTS = new Set([
                 </div>
 
                 <div class="form-group">
-                  <label>Email de contacto *</label>
-                  <div class="input-container">
-                    <span class="material-icons input-icon">email</span>
-                    <input
-                      type="email"
-                      formControlName="email"
-                      maxlength="254"
-                      placeholder="Ej: usuario@dominio.com"
-                      (blur)="onEmailBlur()"
-                    />
+                  <label>Correo electrónico para notificaciones</label>
+                  <div class="email-readonly-row">
+                    <div class="input-container email-readonly-container">
+                      <span
+                        class="material-icons input-icon"
+                        [class.email-verified-icon]="hasVerifiedEmail()"
+                      >
+                        {{ hasVerifiedEmail() ? 'mark_email_read' : 'mail_outline' }}
+                      </span>
+                      <input
+                        type="email"
+                        class="readonly-email-input"
+                        [value]="verifiedAccountEmail()"
+                        placeholder="Sin correo electrónico verificado"
+                        readonly
+                        tabindex="-1"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      class="email-manage-btn"
+                      (click)="showEmailModal.set(true)"
+                    >
+                      {{ hasVerifiedEmail() ? 'Cambiar' : 'Agregar correo' }}
+                    </button>
                   </div>
-                  @if (showError('email')) {
-                    <span class="error-text">
-                      @if (ticketForm.get('email')?.hasError('required')) {
-                        El correo electrónico es obligatorio
-                      } @else if (ticketForm.get('email')?.hasError('maxlength')) {
-                        El correo electrónico supera la longitud máxima permitida
-                      } @else {
-                        Ingresá un correo válido con dominio completo (ej: nombre&#64;dominio.com)
-                      }
+                  @if (hasVerifiedEmail()) {
+                    <span class="field-hint">
+                      Recibirás avisos en este correo verificado cuando tu ticket sea asignado, transferido o resuelto.
                     </span>
                   } @else {
-                    <span class="field-hint">
-                      Recibirás avisos en este correo cuando tu ticket sea asignado, transferido o resuelto.
+                    <span class="field-hint field-hint-warning">
+                      Podés enviar el ticket sin correo, pero no recibirás notificaciones por email hasta verificar uno.
                     </span>
                   }
                 </div>
@@ -398,7 +405,7 @@ const ALLOWED_UPLOAD_EXTS = new Set([
           }
 
           @if (!isUserRole() && innerViewMode() !== 'archived') {
-      <div class="agent-stats-row">
+            <div class="agent-stats-row">
               <div class="stat-card total" [class.active]="selectedStatusFilter() === 'todos'" (click)="setStatusFilter('todos')">
                 <span class="stat-label">Total</span>
                 <span class="stat-value">{{ statsTotal() }}</span>
@@ -475,7 +482,7 @@ const ALLOWED_UPLOAD_EXTS = new Set([
                         }
                       </div>
                     </div>
-<div class="institution-checkbox-list">
+                    <div class="institution-checkbox-list">
                       @for (inst of availableInstitutionsForFilter(); track inst.name) {
                         <label class="institution-checkbox-item">
                           <input
@@ -1077,6 +1084,13 @@ const ALLOWED_UPLOAD_EXTS = new Set([
         ></app-kb-shortcut-modal>
       }
 
+      @if (showEmailModal()) {
+        <app-email-verification-modal
+          mode="manage"
+          (closed)="showEmailModal.set(false)"
+        ></app-email-verification-modal>
+      }
+
       <!-- Resolve Confirmation Modal -->
       @if (showResolveConfirmModal()) {
         <div class="confirm-modal-overlay">
@@ -1130,7 +1144,11 @@ const ALLOWED_UPLOAD_EXTS = new Set([
             <span class="material-icons success-icon">check_circle</span>
             <h4>Ticket creado correctamente</h4>
             <p class="clarification-text">
-              Recibirás avisos en tu correo electrónico cuando un agente tome tu solicitud, si es derivada o cuando sea resuelta. Recordá que podés editar el ticket solo una vez antes de que un agente responda.
+              @if (hasVerifiedEmail()) {
+                Recibirás avisos en <strong>{{ verifiedAccountEmail() }}</strong> cuando un agente tome tu solicitud, si es derivada o cuando sea resuelta. Recordá que podés editar el ticket solo una vez antes de que un agente responda.
+              } @else {
+                Tu ticket fue registrado correctamente. Recordá que podés editarlo solo una vez antes de que un agente responda. Si querés recibir notificaciones por correo, podés configurar uno desde el ícono de correo en la barra lateral.
+              }
             </p>
             <div class="success-actions">
               <button class="accept-btn" (click)="showCreateSuccess.set(false)">Entendido</button>
@@ -1196,6 +1214,51 @@ const ALLOWED_UPLOAD_EXTS = new Set([
       font-size: 11px;
       color: var(--color-text-muted);
       margin-top: -4px;
+    }
+
+    .field-hint-warning {
+      color: #b45309;
+    }
+
+    .email-readonly-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .email-readonly-container {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .input-container input.readonly-email-input {
+      background-color: #f8fafc;
+      color: #475569;
+      cursor: default;
+    }
+
+    .input-icon.email-verified-icon {
+      color: #059669;
+    }
+
+    .email-manage-btn {
+      height: 44px;
+      padding: 0 14px;
+      border-radius: var(--radius-input);
+      border: 1.5px solid var(--color-accent-teal);
+      background-color: #ffffff;
+      color: var(--color-accent-teal);
+      font-family: var(--font-heading);
+      font-size: 12.5px;
+      font-weight: 600;
+      white-space: nowrap;
+      cursor: pointer;
+      transition: background-color 0.2s ease, color 0.2s ease;
+      flex-shrink: 0;
+    }
+
+    .email-manage-btn:hover {
+      background-color: #f0fdfa;
     }
 
     .submit-error-banner {
@@ -1332,13 +1395,6 @@ const ALLOWED_UPLOAD_EXTS = new Set([
       box-sizing: border-box;
       max-width: 100%;
     }
-
-    /* .attachments-retention-banner .banner-icon {
-      font-size: 20px;
-      color: #d97706;
-      flex-shrink: 0;
-      margin-top: 1px;
-    } */
 
     .attachments-retention-banner p {
       margin: 0;
@@ -2273,12 +2329,12 @@ const ALLOWED_UPLOAD_EXTS = new Set([
     .stat-card.reabiertos .stat-value { color: #C2185B; }
     .stat-card.transferidos .stat-value { color: #1565C0; }
     .stat-card.resueltos .stat-value { color: #455A64; }
-    
+
     .stat-card.active {
       border-color: var(--color-accent-teal);
       background-color: #F4FBF9;
       box-shadow: 0 4px 10px rgba(0, 105, 92, 0.1);
-  }
+    }
 
     .agent-tabs-container {
       display: flex;
@@ -2769,6 +2825,13 @@ export class TicketsTabComponent implements OnInit {
 
   // Modals & popups
   showKbPopup = signal(false);
+  showEmailModal = signal(false);
+  verifiedAccountEmail = computed(() => {
+    const user = this.authService.currentUser();
+    return user?.emailVerified && user.email ? user.email : '';
+  });
+  hasVerifiedEmail = computed(() => !!this.verifiedAccountEmail());
+
   showTransferModal = signal(false);
   ticketToTransfer = signal<Ticket | null>(null);
   isTransferring = signal(false);
@@ -2974,7 +3037,6 @@ export class TicketsTabComponent implements OnInit {
       this.initReadTickets(currentUser.id);
       this.initArchivedTickets(currentUser.id, currentUser.username);
       this.initInstitutionFilter(currentUser.id);
-
     });
 
     effect(() => {
@@ -3237,15 +3299,6 @@ export class TicketsTabComponent implements OnInit {
     return !!(control && control.invalid && (control.dirty || control.touched));
   }
 
-  onEmailBlur(): void {
-    const ctrl = this.ticketForm.get('email');
-    if (!ctrl) return;
-    const cleaned = (ctrl.value || '').trim().toLowerCase();
-    if (cleaned !== ctrl.value) {
-      ctrl.setValue(cleaned);
-    }
-  }
-
   onInstitutionInput(event: Event): void {
     this.institutionQuery.set((event.target as HTMLInputElement).value);
   }
@@ -3354,7 +3407,6 @@ export class TicketsTabComponent implements OnInit {
 
   onSubmit(event: Event): void {
     event.preventDefault();
-    this.onEmailBlur();
     this.ticketForm.markAllAsTouched();
 
     if (
@@ -3368,10 +3420,18 @@ export class TicketsTabComponent implements OnInit {
 
     this.isSubmitting.set(true);
     this.submitError.set(null);
-    const { email, institution, title, description } = this.ticketForm.value;
+    const { institution, title, description } = this.ticketForm.value;
 
     this.ticketService
-      .createTicket(email, institution, this.selectedPriority(), title, description, this.selectedTags(), this.attachments())
+      .createTicket(
+        this.verifiedAccountEmail(),
+        institution,
+        this.selectedPriority(),
+        title,
+        description,
+        this.selectedTags(),
+        this.attachments()
+      )
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: () => {
@@ -3580,15 +3640,15 @@ export class TicketsTabComponent implements OnInit {
   }
 
   onCancelTransferModal(): void {
-  const ticket = this.ticketToTransfer();
-  if (ticket && !this.isTransferring()) {
-    this.ticketService
-      .recordTransferAttempt(ticket.id, 'cancelled')
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({ error: () => {} });
+    const ticket = this.ticketToTransfer();
+    if (ticket && !this.isTransferring()) {
+      this.ticketService
+        .recordTransferAttempt(ticket.id, 'cancelled')
+        .pipe(takeUntilDestroyed(this.destroyRef))
+        .subscribe({ error: () => {} });
+    }
+    this.closeTransferModal();
   }
-  this.closeTransferModal();
-}
 
   onConfirmTransfer(payload: { agentId: string; reason: string }): void {
     if (this.isTransferring()) return;
@@ -3608,11 +3668,10 @@ export class TicketsTabComponent implements OnInit {
           this.showTransferSuccess.set(true);
         },
         error: err => {
-
           this.ticketService
-          .recordTransferAttempt(ticket.id, 'failed', payload.reason, payload.agentId)
-          .pipe(takeUntilDestroyed(this.destroyRef))
-          .subscribe({ error: () => {} });
+            .recordTransferAttempt(ticket.id, 'failed', payload.reason, payload.agentId)
+            .pipe(takeUntilDestroyed(this.destroyRef))
+            .subscribe({ error: () => {} });
           console.error('Error transferring ticket:', err);
           this.isTransferring.set(false);
           alert('No se pudo transferir el ticket: ' + (err.error?.error || err.message));
@@ -3898,7 +3957,6 @@ export class TicketsTabComponent implements OnInit {
     this.safeSetStorage(`agent_inst_filter_${userId}`, institutions);
   }
 
-
   private isCapsInstitution(name: string): boolean {
     const clean = this.cleanTagName(name);
     return /\bcaps\b|c\.a\.p\.s|centro.*primari/.test(clean);
@@ -3907,7 +3965,6 @@ export class TicketsTabComponent implements OnInit {
   private initForm(): void {
     this.ticketForm = this.fb.group({
       title: ['', [Validators.required, Validators.maxLength(100)]],
-      email: ['', [Validators.required, Validators.maxLength(254), Validators.pattern(STRICT_EMAIL_REGEX)]],
       institution: ['', Validators.required],
       description: ['', Validators.required]
     });
