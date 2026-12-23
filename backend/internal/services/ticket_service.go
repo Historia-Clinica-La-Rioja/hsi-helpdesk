@@ -106,12 +106,26 @@ func (s *ticketService) CreateTicket(createdBy primitive.ObjectID, req *models.A
 
 	priorityID := s.resolvePriorityID(req.Priority, PriorityNameToID["Media"])
 
+	defaultTagNames := map[string]string{
+		"6a4bb000a9ad10c7c59df8a3": "Acceso",
+		"6a4bb000a9ad10c7c59df8a4": "Autenticación",
+		"6a4bb000a9ad10c7c59df8a5": "Historia clínica",
+		"6a4bb000a9ad10c7c59df8a6": "Odontología",
+		"6a4bb000a9ad10c7c59df8a7": "Snomed CT",
+		"6a4bb000a9ad10c7c59df8a8": "Administración",
+		"6a4cfe0a923044c942ffc27b": "Facturación",
+		"6a4bb000a9ad10c7c59df8aa": "Turnos",
+	}
+
 	tagIDs := make([]primitive.ObjectID, 0, len(req.Tags))
 	for _, tagRef := range req.Tags {
 		if objID, err := primitive.ObjectIDFromHex(tagRef); err == nil {
 			if tag, err := s.ticketRepo.FindTagByID(objID); err == nil {
 				tagIDs = append(tagIDs, tag.ID)
 				continue
+			}
+			if knownName, ok := defaultTagNames[strings.ToLower(tagRef)]; ok {
+				tagRef = knownName
 			}
 		}
 		if tag, err := s.ticketRepo.FindOrCreateTagByName(tagRef); err == nil {

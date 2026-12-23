@@ -62,6 +62,7 @@ func (h *OwnerHandler) ListTickets(c *gin.Context) {
 		Page:       page,
 		Limit:      limit,
 		Status:     c.Query("status"),
+		Tag:        c.Query("tag"),
 		Search:     c.Query("search"),
 		Unassigned: strings.EqualFold(c.Query("unassigned"), "true"),
 		Unanswered: strings.EqualFold(c.Query("unanswered"), "true"),

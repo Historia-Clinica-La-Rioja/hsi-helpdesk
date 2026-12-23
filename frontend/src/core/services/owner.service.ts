@@ -44,6 +44,7 @@ export interface OwnerTicketSummary {
   institution: string;
   priority: string;
   status: string;
+  tags: string[];
   creator_id: string;
   creator_name: string;
   creator_username: string;
@@ -109,7 +110,6 @@ export interface OwnerTransferRecord {
 
 export interface OwnerTicketDetail extends OwnerTicketSummary {
   description: string;
-  tags: string[];
   attachments: string[];
   transfer_reason?: string;
   messages: OwnerTicketMessage[];
@@ -255,6 +255,12 @@ export interface FaqFrequencyItem {
   original_questions: string[];
 }
 
+export interface TagStatItem {
+  tag: string;
+  count: number;
+  percentage: number;
+}
+
 export interface OwnerFaqStatsResponse {
   source: string;
   period: string;
@@ -264,6 +270,7 @@ export interface OwnerFaqStatsResponse {
   unique_groups: number;
   ranking: FaqFrequencyItem[];
   evolution_by_day: DailyCount[];
+  tag_ranking?: TagStatItem[];
 }
 
 export interface PeriodQuery {
@@ -296,6 +303,7 @@ export class OwnerService {
     page?: number;
     limit?: number;
     status?: string;
+    tag?: string;
     search?: string;
     unassigned?: boolean;
     unanswered?: boolean;
@@ -306,6 +314,7 @@ export class OwnerService {
     if (filters.page) params = params.set('page', String(filters.page));
     if (filters.limit) params = params.set('limit', String(filters.limit));
     if (filters.status) params = params.set('status', filters.status);
+    if (filters.tag) params = params.set('tag', filters.tag);
     if (filters.search) params = params.set('search', filters.search);
     if (filters.unassigned) params = params.set('unassigned', 'true');
     if (filters.unanswered) params = params.set('unanswered', 'true');

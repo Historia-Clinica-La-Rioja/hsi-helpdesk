@@ -46,6 +46,17 @@ var (
 		mustOwnerObjID("6a2023742660243a1e9df8aa"): "Alta",
 		mustOwnerObjID("6a2023742660243a1e9df8ab"): "Crítica",
 	}
+
+	ownerDefaultTagIDToName = map[primitive.ObjectID]string{
+		mustOwnerObjID("6a4bb000a9ad10c7c59df8a3"): "Acceso",
+		mustOwnerObjID("6a4bb000a9ad10c7c59df8a4"): "Autenticación",
+		mustOwnerObjID("6a4bb000a9ad10c7c59df8a5"): "Historia clínica",
+		mustOwnerObjID("6a4bb000a9ad10c7c59df8a6"): "Odontología",
+		mustOwnerObjID("6a4bb000a9ad10c7c59df8a7"): "Snomed CT",
+		mustOwnerObjID("6a4bb000a9ad10c7c59df8a8"): "Administración",
+		mustOwnerObjID("6a4cfe0a923044c942ffc27b"): "Facturación",
+		mustOwnerObjID("6a4bb000a9ad10c7c59df8aa"): "Turnos",
+	}
 )
 
 func mustOwnerObjID(hex string) primitive.ObjectID {
@@ -484,6 +495,31 @@ func (r *ownerRepository) ListTickets(filter models.OwnerTicketFilter) (*models.
 		andClauses = append(andClauses, bson.M{"state_id": bson.M{"$in": []primitive.ObjectID{ownerStateResolvedID, ownerStateClosedID}}})
 	}
 
+	if tagFilter := strings.TrimSpace(filter.Tag); tagFilter != "" {
+		if tagFilter == "__none__" || strings.EqualFold(tagFilter, "sin etiqueta") {
+			andClauses = append(andClauses, bson.M{
+				"$or": []bson.M{
+					{"tags": bson.M{"$exists": false}},
+					{"tags": nil},
+					{"tags": bson.M{"$size": 0}},
+				},
+			})
+		} else {
+			tagCatalog := r.fetchAllResolvedTags(ctx)
+			matchedValues := matchTagFilterValues(tagCatalog, tagFilter)
+			if len(matchedValues) == 0 {
+				return &models.OwnerTicketListResponse{
+					Items:      []models.OwnerTicketSummary{},
+					Total:      0,
+					Page:       filter.Page,
+					Limit:      filter.Limit,
+					TotalPages: 1,
+				}, nil
+			}
+			andClauses = append(andClauses, bson.M{"tags": bson.M{"$in": matchedValues}})
+		}
+	}
+
 	if filter.Unassigned {
 		andClauses = append(andClauses, bson.M{
 			"$or": []bson.M{
@@ -534,6 +570,12 @@ func (r *ownerRepository) ListTickets(filter models.OwnerTicketFilter) (*models.
 		matchedInstIDs := r.searchInstitutionIDs(ctx, regex)
 		if len(matchedInstIDs) > 0 {
 			orSearch = append(orSearch, bson.M{"institution": bson.M{"$in": matchedInstIDs}})
+		}
+
+		// Buscar etiquetas coincidentes (por nombre resuelto o ID)
+		tagCatalog := r.fetchAllResolvedTags(ctx)
+		if matchedTagValues := searchTagValuesByQuery(tagCatalog, q); len(matchedTagValues) > 0 {
+			orSearch = append(orSearch, bson.M{"tags": bson.M{"$in": matchedTagValues}})
 		}
 
 		andClauses = append(andClauses, bson.M{"$or": orSearch})
@@ -670,6 +712,8 @@ func (r *ownerRepository) buildTicketSummaries(
 
 	userMap := r.fetchUserMap(ctx, setToSlice(userIDSet))
 	instMap := r.fetchInstitutionMap(ctx, setToSlice(instIDSet))
+	tagCatalog := r.fetchAllResolvedTags(ctx)
+	rawTagsByTicket := r.fetchRawTicketTagsMap(ctx, ticketIDs)
 
 	out := make([]models.OwnerTicketSummary, 0, len(dbTickets))
 	for _, t := range dbTickets {
@@ -715,12 +759,15 @@ func (r *ownerRepository) buildTicketSummaries(
 			prio = "Media"
 		}
 
+		tagNames := resolveTicketTagNames(t.Tags, rawTagsByTicket[t.ID], tagCatalog)
+
 		out = append(out, models.OwnerTicketSummary{
 			ID:                  t.ID.Hex(),
 			Title:               t.Title,
 			Institution:         instMap[t.Institution],
 			Priority:            prio,
 			Status:              status,
+			Tags:                tagNames,
 			CreatorID:           t.CreatedBy.Hex(),
 			CreatorName:         formatOwnerUserName(creator, t.CreatedBy.Hex()),
 			CreatorUsername:     safeUsername(creator),
@@ -796,14 +843,6 @@ func (r *ownerRepository) GetTicketDetail(ticketID primitive.ObjectID) (*models.
 	}
 	userMap := r.fetchUserMap(ctx, setToSlice(userIDSet))
 
-	tagMap := r.fetchTagMap(ctx, dbT.Tags)
-	tagNames := make([]string, 0, len(dbT.Tags))
-	for _, tid := range dbT.Tags {
-		if name := tagMap[tid]; name != "" {
-			tagNames = append(tagNames, name)
-		}
-	}
-
 	apiMsgs := make([]models.OwnerTicketMessage, 0, len(dbMsgs))
 	for _, m := range dbMsgs {
 		senderName := m.SenderID
@@ -878,7 +917,6 @@ func (r *ownerRepository) GetTicketDetail(ticketID primitive.ObjectID) (*models.
 	return &models.OwnerTicketDetail{
 		OwnerTicketSummary: summary,
 		Description:        dbT.Body,
-		Tags:               tagNames,
 		Attachments:        attachments,
 		TransferReason:     dbT.TransferReason,
 		Messages:           apiMsgs,
@@ -1762,6 +1800,7 @@ func (r *ownerRepository) GetTicketsFaqStats(period string, from, to *time.Time,
 	match := mergeDateFilter(bson.M{}, "created_at", from, to)
 	cur, err := r.ticketsCol.Find(ctx, match, options.Find().SetProjection(bson.M{
 		"title":      1,
+		"tags":       1,
 		"created_at": 1,
 	}))
 	if err != nil {
@@ -1770,12 +1809,16 @@ func (r *ownerRepository) GetTicketsFaqStats(period string, from, to *time.Time,
 	defer cur.Close(ctx)
 
 	var tickets []struct {
-		Title     string    `bson:"title"`
-		CreatedAt time.Time `bson:"created_at"`
+		Title     string        `bson:"title"`
+		Tags      []interface{} `bson:"tags"`
+		CreatedAt time.Time     `bson:"created_at"`
 	}
 	if err := cur.All(ctx, &tickets); err != nil {
 		return nil, err
 	}
+
+	// Resolver nombres de etiquetas en lote (incluyendo referencias encadenadas y catálogo base)
+	tagCatalog := r.fetchAllResolvedTags(ctx)
 
 	type groupBucket struct {
 		display   string
@@ -1784,9 +1827,27 @@ func (r *ownerRepository) GetTicketsFaqStats(period string, from, to *time.Time,
 	}
 	groups := make(map[string]*groupBucket)
 	dayCounts := make(map[string]int64)
+	tagCounts := make(map[string]int64)
+	tagDisplay := make(map[string]string)
 	var total int64
+	var totalTicketsForTags int64
 
 	for _, t := range tickets {
+		totalTicketsForTags++
+		resolvedTags := resolveTicketTagNames(nil, t.Tags, tagCatalog)
+		if len(resolvedTags) == 0 {
+			tagCounts["__none__"]++
+			tagDisplay["__none__"] = "Sin etiqueta"
+		} else {
+			for _, name := range resolvedTags {
+				tKey := strings.ToLower(name)
+				tagCounts[tKey]++
+				if _, ok := tagDisplay[tKey]; !ok {
+					tagDisplay[tKey] = name
+				}
+			}
+		}
+
 		raw := strings.TrimSpace(t.Title)
 		key := normalizeStatQuestion(raw)
 		if key == "" {
@@ -1808,6 +1869,31 @@ func (r *ownerRepository) GetTicketsFaqStats(period string, from, to *time.Time,
 			b.originals[raw] = struct{}{}
 		}
 	}
+
+	tagRanking := make([]models.TagStatItem, 0, len(tagCounts))
+	for tKey, cnt := range tagCounts {
+		pct := 0.0
+		if totalTicketsForTags > 0 {
+			pct = math.Round((float64(cnt)/float64(totalTicketsForTags))*10000) / 100
+		}
+		tagRanking = append(tagRanking, models.TagStatItem{
+			Tag:        tagDisplay[tKey],
+			Count:      cnt,
+			Percentage: pct,
+		})
+	}
+	sort.Slice(tagRanking, func(i, j int) bool {
+		if tagRanking[i].Count != tagRanking[j].Count {
+			return tagRanking[i].Count > tagRanking[j].Count
+		}
+		if tagRanking[i].Tag == "Sin etiqueta" {
+			return false
+		}
+		if tagRanking[j].Tag == "Sin etiqueta" {
+			return true
+		}
+		return tagRanking[i].Tag < tagRanking[j].Tag
+	})
 
 	ranking := make([]models.FaqFrequencyItem, 0, len(groups))
 	for k, b := range groups {
@@ -1854,6 +1940,7 @@ func (r *ownerRepository) GetTicketsFaqStats(period string, from, to *time.Time,
 		UniqueGroups:   len(groups),
 		Ranking:        ranking,
 		EvolutionByDay: evolution,
+		TagRanking:     tagRanking,
 	}, nil
 }
 
@@ -2065,24 +2152,183 @@ func (r *ownerRepository) fetchTicketMap(ctx context.Context, ids []primitive.Ob
 	return res
 }
 
-func (r *ownerRepository) fetchTagMap(ctx context.Context, ids []primitive.ObjectID) map[primitive.ObjectID]string {
-	res := make(map[primitive.ObjectID]string, len(ids))
-	if len(ids) == 0 {
+func (r *ownerRepository) fetchAllResolvedTags(ctx context.Context) map[primitive.ObjectID]string {
+	rawMap := make(map[primitive.ObjectID]string, len(ownerDefaultTagIDToName)+16)
+	for id, name := range ownerDefaultTagIDToName {
+		rawMap[id] = name
+	}
+
+	cur, err := r.tagsCol.Find(ctx, bson.M{})
+	if err == nil {
+		defer cur.Close(ctx)
+		var docs []bson.M
+		if err := cur.All(ctx, &docs); err == nil {
+			for _, doc := range docs {
+				id, ok := doc["_id"].(primitive.ObjectID)
+				if !ok {
+					continue
+				}
+				name := extractTagNameFromDoc(doc)
+				if name != "" {
+					rawMap[id] = name
+				}
+			}
+		}
+	}
+
+	return resolveChainedTagMap(rawMap)
+}
+
+func extractTagNameFromDoc(doc bson.M) string {
+	for _, key := range []string{"name", "Name", "label", "tag", "title"} {
+		if s, ok := doc[key].(string); ok {
+			if trimmed := strings.TrimSpace(s); trimmed != "" {
+				return trimmed
+			}
+		}
+	}
+	return ""
+}
+
+func resolveChainedTagMap(rawMap map[primitive.ObjectID]string) map[primitive.ObjectID]string {
+	resolved := make(map[primitive.ObjectID]string, len(rawMap))
+	for id, rawName := range rawMap {
+		current := strings.TrimSpace(rawName)
+		for depth := 0; depth < 5; depth++ {
+			nextID, err := primitive.ObjectIDFromHex(current)
+			if err != nil {
+				break
+			}
+			nextName, exists := rawMap[nextID]
+			if !exists || strings.TrimSpace(nextName) == "" || strings.EqualFold(nextName, current) {
+				break
+			}
+			current = strings.TrimSpace(nextName)
+		}
+		if _, err := primitive.ObjectIDFromHex(current); err != nil && current != "" {
+			resolved[id] = current
+		}
+	}
+	return resolved
+}
+
+func (r *ownerRepository) fetchRawTicketTagsMap(ctx context.Context, ticketIDs []primitive.ObjectID) map[primitive.ObjectID][]interface{} {
+	res := make(map[primitive.ObjectID][]interface{}, len(ticketIDs))
+	if len(ticketIDs) == 0 {
 		return res
 	}
-	cur, err := r.tagsCol.Find(ctx, bson.M{"_id": bson.M{"$in": ids}})
+	cur, err := r.ticketsCol.Find(
+		ctx,
+		bson.M{"_id": bson.M{"$in": ticketIDs}},
+		options.Find().SetProjection(bson.M{"tags": 1}),
+	)
 	if err != nil {
 		return res
 	}
 	defer cur.Close(ctx)
 
-	var tags []models.DBTag
-	if err := cur.All(ctx, &tags); err == nil {
-		for _, t := range tags {
-			res[t.ID] = t.Name
+	var docs []struct {
+		ID   primitive.ObjectID `bson:"_id"`
+		Tags []interface{}      `bson:"tags"`
+	}
+	if err := cur.All(ctx, &docs); err == nil {
+		for _, d := range docs {
+			res[d.ID] = d.Tags
 		}
 	}
 	return res
+}
+
+func resolveTicketTagNames(objIDs []primitive.ObjectID, rawValues []interface{}, catalog map[primitive.ObjectID]string) []string {
+	out := make([]string, 0, len(objIDs)+len(rawValues))
+	seen := make(map[string]struct{})
+
+	addName := func(raw string) {
+		name := strings.TrimSpace(raw)
+		if name == "" {
+			return
+		}
+		if oid, err := primitive.ObjectIDFromHex(name); err == nil {
+			if mapped, ok := catalog[oid]; ok && mapped != "" {
+				name = mapped
+			} else {
+				return
+			}
+		}
+		key := strings.ToLower(name)
+		if _, dup := seen[key]; dup {
+			return
+		}
+		seen[key] = struct{}{}
+		out = append(out, name)
+	}
+
+	if len(rawValues) > 0 {
+		for _, v := range rawValues {
+			switch tv := v.(type) {
+			case primitive.ObjectID:
+				if mapped, ok := catalog[tv]; ok {
+					addName(mapped)
+				}
+			case string:
+				addName(tv)
+			}
+		}
+	} else {
+		for _, tid := range objIDs {
+			if mapped, ok := catalog[tid]; ok {
+				addName(mapped)
+			}
+		}
+	}
+	return out
+}
+
+func matchTagFilterValues(catalog map[primitive.ObjectID]string, tagFilter string) []interface{} {
+	target := strings.TrimSpace(tagFilter)
+	if target == "" {
+		return nil
+	}
+	vals := make([]interface{}, 0, 8)
+	seenHex := make(map[string]struct{})
+
+	addOID := func(oid primitive.ObjectID) {
+		hex := oid.Hex()
+		if _, ok := seenHex[hex]; ok {
+			return
+		}
+		seenHex[hex] = struct{}{}
+		vals = append(vals, oid, hex)
+	}
+
+	if oid, err := primitive.ObjectIDFromHex(target); err == nil {
+		addOID(oid)
+		if resolvedName, ok := catalog[oid]; ok {
+			target = resolvedName
+		}
+	}
+
+	vals = append(vals, target)
+	for id, name := range catalog {
+		if strings.EqualFold(name, target) {
+			addOID(id)
+		}
+	}
+	return vals
+}
+
+func searchTagValuesByQuery(catalog map[primitive.ObjectID]string, query string) []interface{} {
+	qLower := strings.ToLower(strings.TrimSpace(query))
+	if qLower == "" {
+		return nil
+	}
+	vals := make([]interface{}, 0, 8)
+	for id, name := range catalog {
+		if strings.Contains(strings.ToLower(name), qLower) {
+			vals = append(vals, id, id.Hex(), name)
+		}
+	}
+	return vals
 }
 
 func (r *ownerRepository) searchUserIDs(ctx context.Context, regex bson.M) []primitive.ObjectID {
@@ -2111,6 +2357,24 @@ func (r *ownerRepository) searchUserIDs(ctx context.Context, regex bson.M) []pri
 
 func (r *ownerRepository) searchInstitutionIDs(ctx context.Context, regex bson.M) []primitive.ObjectID {
 	cur, err := r.institutionsCol.Find(ctx, bson.M{"name": regex}, options.Find().SetProjection(bson.M{"_id": 1}).SetLimit(100))
+	if err != nil {
+		return nil
+	}
+	defer cur.Close(ctx)
+
+	var docs []struct {
+		ID primitive.ObjectID `bson:"_id"`
+	}
+	_ = cur.All(ctx, &docs)
+	out := make([]primitive.ObjectID, 0, len(docs))
+	for _, d := range docs {
+		out = append(out, d.ID)
+	}
+	return out
+}
+
+func (r *ownerRepository) searchTagIDs(ctx context.Context, regex bson.M) []primitive.ObjectID {
+	cur, err := r.tagsCol.Find(ctx, bson.M{"name": regex}, options.Find().SetProjection(bson.M{"_id": 1}).SetLimit(100))
 	if err != nil {
 		return nil
 	}

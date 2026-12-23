@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/Historia-Clinica-La-Rioja/hsi-helpdesk/internal/models"
+	"go.mongodb.org/mongo-driver/bson/primitive"
 )
 
 func TestCalculateAvgTicketsPerDay(t *testing.T) {
@@ -33,5 +34,28 @@ func TestCalculateAvgTicketsPerDay(t *testing.T) {
 	}
 	if got := calculateAvgTicketsPerDay(25, nil, nil, daily, now); got != 2.5 {
 		t.Fatalf("expected 2.5 for 25 tickets over 10 historical days, got %v", got)
+	}
+}
+
+func TestResolveChainedAndMixedTicketTags(t *testing.T) {
+	directID := mustOwnerObjID("6a4bb000a9ad10c7c59df8a6") // Odontología
+	chainedID := mustOwnerObjID("6a4bb000a9ad10c7c59df8ff")
+
+	catalog := resolveChainedTagMap(map[primitive.ObjectID]string{
+		directID:  "Odontología",
+		chainedID: directID.Hex(),
+	})
+
+	if catalog[chainedID] != "Odontología" {
+		t.Fatalf("expected chainedID to resolve to Odontología, got %q", catalog[chainedID])
+	}
+
+	resolved := resolveTicketTagNames(
+		[]primitive.ObjectID{chainedID},
+		[]interface{}{chainedID, "Snomed CT", directID.Hex()},
+		catalog,
+	)
+	if len(resolved) != 2 || resolved[0] != "Odontología" || resolved[1] != "Snomed CT" {
+		t.Fatalf("unexpected resolved tags: %v", resolved)
 	}
 }

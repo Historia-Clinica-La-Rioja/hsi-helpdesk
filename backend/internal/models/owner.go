@@ -36,6 +36,7 @@ type OwnerTicketFilter struct {
 	Page       int
 	Limit      int
 	Status     string
+	Tag        string
 	Search     string
 	Unassigned bool
 	Unanswered bool
@@ -55,6 +56,7 @@ type OwnerTicketSummary struct {
 	Institution        string          `json:"institution"`
 	Priority           string          `json:"priority"`
 	Status             string          `json:"status"`
+	Tags               []string        `json:"tags"`
 	CreatorID          string          `json:"creator_id"`
 	CreatorName        string          `json:"creator_name"`
 	CreatorUsername    string          `json:"creator_username"`
@@ -107,7 +109,6 @@ type OwnerTicketEventView struct {
 type OwnerTicketDetail struct {
 	OwnerTicketSummary
 	Description    string                 `json:"description"`
-	Tags           []string               `json:"tags"`
 	Attachments    []string               `json:"attachments"`
 	TransferReason string                 `json:"transfer_reason,omitempty"`
 	Messages       []OwnerTicketMessage   `json:"messages"`
@@ -271,6 +272,12 @@ type FaqFrequencyItem struct {
 	OriginalQuestions  []string `json:"original_questions"`
 }
 
+type TagStatItem struct {
+	Tag        string  `json:"tag"`
+	Count      int64   `json:"count"`
+	Percentage float64 `json:"percentage"`
+}
+
 type OwnerFaqStatsResponse struct {
 	Source         string             `json:"source"`
 	Period         string             `json:"period"`
@@ -280,4 +287,5 @@ type OwnerFaqStatsResponse struct {
 	UniqueGroups   int                `json:"unique_groups"`
 	Ranking        []FaqFrequencyItem `json:"ranking"`
 	EvolutionByDay []DailyCount       `json:"evolution_by_day"`
+	TagRanking     []TagStatItem      `json:"tag_ranking,omitempty"`
 }

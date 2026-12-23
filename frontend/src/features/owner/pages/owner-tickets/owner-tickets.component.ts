@@ -8,6 +8,7 @@ import {
   OwnerTicketDetail,
   OwnerTicketSummary
 } from '../../../../core/services/owner.service';
+import { TagOption, TicketService } from '../../../../core/services/ticket.service';
 import {
   formatDuration,
   getEventTypeLabel,
@@ -50,6 +51,14 @@ import {
           <option value="resuelto">Resuelto</option>
         </select>
 
+        <select [(ngModel)]="tag" (change)="applyFilters()" aria-label="Filtrar por etiqueta">
+          <option value="">Todas las etiquetas</option>
+          @for (tg of availableTags(); track tg.id) {
+            <option [value]="tg.name">{{ tg.name }}</option>
+          }
+          <option value="__none__">Sin etiqueta</option>
+        </select>
+
         <label class="toggle-chip" [class.active]="unanswered">
           <input type="checkbox" [(ngModel)]="unanswered" (change)="applyFilters()" />
           <span>Sin respuesta</span>
@@ -89,6 +98,7 @@ import {
               <thead>
                 <tr>
                   <th>ID / Solicitud</th>
+                  <th>Etiquetas</th>
                   <th>Usuario</th>
                   <th>Creación</th>
                   <th>Estado</th>
@@ -108,6 +118,22 @@ import {
                         <span class="code-badge" [title]="t.id">{{ shortId(t.id) }}</span>
                         <span class="ticket-title">{{ t.title }}</span>
                         <span class="inst-tag">{{ t.institution || 'Sin institución' }}</span>
+                      </div>
+                    </td>
+                    <td>
+                      <div class="tags-list">
+                        @for (tg of t.tags; track tg) {
+                          <button
+                            type="button"
+                            class="ticket-tag-chip"
+                            (click)="filterByTag(tg)"
+                            [title]="'Filtrar por etiqueta: ' + tg"
+                          >
+                            {{ tg }}
+                          </button>
+                        } @empty {
+                          <span class="muted">Sin etiqueta</span>
+                        }
                       </div>
                     </td>
                     <td>
@@ -214,6 +240,16 @@ import {
                 <div><label>Institución / CAPS</label><span>{{ d.institution || '—' }}</span></div>
                 <div><label>Estado actual</label><span class="status-badge" [ngClass]="d.status">{{ getStatusLabel(d.status) }}</span></div>
                 <div><label>Prioridad</label><span>{{ d.priority }}</span></div>
+                <div>
+                  <label>Etiquetas</label>
+                  <div class="tags-list">
+                    @for (tg of d.tags; track tg) {
+                      <span class="ticket-tag-chip static">{{ tg }}</span>
+                    } @empty {
+                      <span class="muted">Sin etiqueta</span>
+                    }
+                  </div>
+                </div>
                 <div><label>Creado</label><span>{{ d.created_at | date:'dd/MM/yyyy HH:mm' }}</span></div>
                 @if (d.reopened_at) {
                   <div><label>Reabierto</label><span class="reopened-date-val">{{ d.reopened_at | date:'dd/MM/yyyy HH:mm' }}</span></div>
@@ -491,6 +527,28 @@ import {
     .participants-list { display: flex; flex-wrap: wrap; gap: 4px; max-width: 180px; }
     .participant-chip { background: #eff6ff; color: #1d4ed8; padding: 2px 7px; border-radius: 6px; font-size: 11px; font-weight: 500; }
 
+    .tags-list { display: flex; flex-wrap: wrap; gap: 4px; max-width: 180px; }
+    .ticket-tag-chip {
+      display: inline-flex;
+      align-items: center;
+      background: #f0fdfa;
+      color: #0f766e;
+      border: 1px solid #99f6e4;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background-color 0.14s ease, color 0.14s ease;
+    }
+    .ticket-tag-chip:hover:not(.static) {
+      background: #0f766e;
+      color: #ffffff;
+      border-color: #0f766e;
+    }
+    .ticket-tag-chip.static { cursor: default; }
+
     .btn-detail {
       border: 1px solid #cbd5e1;
       background: #ffffff;
@@ -658,6 +716,7 @@ import {
 })
 export class OwnerTicketsComponent implements OnInit {
   private readonly ownerService = inject(OwnerService);
+  private readonly ticketService = inject(TicketService);
   private readonly route = inject(ActivatedRoute);
   private readonly destroyRef = inject(DestroyRef);
 
@@ -667,6 +726,7 @@ export class OwnerTicketsComponent implements OnInit {
   readonly shortId = shortId;
 
   tickets = signal<OwnerTicketSummary[]>([]);
+  availableTags = signal<TagOption[]>([]);
   total = signal(0);
   page = signal(1);
   totalPages = signal(1);
@@ -675,6 +735,7 @@ export class OwnerTicketsComponent implements OnInit {
 
   search = '';
   status = '';
+  tag = '';
   unassigned = false;
   unanswered = false;
   fromDate = '';
@@ -686,10 +747,19 @@ export class OwnerTicketsComponent implements OnInit {
   detailTab = signal<'chat' | 'transfers' | 'events'>('chat');
 
   ngOnInit(): void {
+    this.ticketService
+      .getTags()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: tags => this.availableTags.set((tags || []).filter(t => t.name && !/^[a-f0-9]{24}$/i.test(t.name))),
+        error: () => {}
+      });
+
     this.route.queryParams
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe(qp => {
         this.status = qp['status'] || '';
+        this.tag = qp['tag'] || '';
         this.unassigned = qp['unassigned'] === 'true';
         this.unanswered = qp['unanswered'] === 'true';
         this.page.set(1);
@@ -700,6 +770,11 @@ export class OwnerTicketsComponent implements OnInit {
       });
   }
 
+  filterByTag(tagName: string): void {
+    this.tag = tagName;
+    this.applyFilters();
+  }
+
   applyFilters(): void {
     this.page.set(1);
     this.loadTickets();
@@ -708,6 +783,7 @@ export class OwnerTicketsComponent implements OnInit {
   resetFilters(): void {
     this.search = '';
     this.status = '';
+    this.tag = '';
     this.unassigned = false;
     this.unanswered = false;
     this.fromDate = '';
@@ -730,6 +806,7 @@ export class OwnerTicketsComponent implements OnInit {
         page: this.page(),
         limit: 20,
         status: this.status || undefined,
+        tag: this.tag || undefined,
         search: this.search.trim() || undefined,
         unassigned: this.unassigned || undefined,
         unanswered: this.unanswered || undefined,
