@@ -157,13 +157,129 @@ const DEFAULT_KPI_ORDER: DashboardKpiId[] = [
             </div>
           </div>
 
-          <div class="chart-card span-3">
-            <h3>Instituciones / CAPS con mayor volumen de solicitudes</h3>
+          <div class="chart-card span-2">
+            <h3>Top 10 establecimientos por tickets</h3>
             @if (dashboard()!.top_institutions.length === 0) {
-              <p class="empty-note">Sin datos de instituciones para el período seleccionado.</p>
+              <p class="empty-note">Sin datos de establecimientos para el período seleccionado.</p>
             } @else {
               <div class="chart-wrap bar-wrap">
                 <canvas #institutionsChart></canvas>
+              </div>
+              <div class="type-dot-legend">
+                <span><i class="legend-dot caps"></i>CAPS</span>
+                <span><i class="legend-dot hospital"></i>Hospital</span>
+                <span><i class="legend-dot otro"></i>Otro</span>
+              </div>
+            }
+          </div>
+
+          <div class="chart-card">
+            <h3>Tipo de establecimiento</h3>
+            @if (!hasInstitutionTypes(dashboard()!)) {
+              <p class="empty-note">Sin datos de establecimientos para el período seleccionado.</p>
+            } @else {
+              <div class="chart-wrap doughnut-wrap">
+                <canvas #institutionTypesChart></canvas>
+              </div>
+              <div class="type-square-legend">
+                <span class="caps"><i class="legend-sq caps"></i>CAPS</span>
+                <span class="hospital"><i class="legend-sq hospital"></i>Hospital</span>
+                <span class="otro"><i class="legend-sq otro"></i>Otro</span>
+              </div>
+            }
+          </div>
+        </div>
+
+        <div class="bottom-two-grid">
+          <!-- Top 10 usuarios por tickets -->
+          <div class="chart-card">
+            <div class="card-head-row">
+              <h3>Top 10 usuarios por tickets</h3>
+              <button
+                type="button"
+                class="anonymize-btn"
+                [class.active]="anonymizeUsers()"
+                (click)="anonymizeUsers.set(!anonymizeUsers())"
+              >
+                <span class="material-icons">{{ anonymizeUsers() ? 'visibility' : 'visibility_off' }}</span>
+                <span>{{ anonymizeUsers() ? 'Mostrar' : 'Anonimizar' }}</span>
+              </button>
+            </div>
+
+            @if (!dashboard()!.top_users || dashboard()!.top_users.length === 0) {
+              <p class="empty-note">Sin datos de usuarios para el período seleccionado.</p>
+            } @else {
+              <div class="table-scroll">
+                <table class="top-users-table">
+                  <thead>
+                    <tr>
+                      <th>USUARIO</th>
+                      <th>ESTABLECIMIENTO</th>
+                      <th>TICKETS</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    @for (u of dashboard()!.top_users; track u.id; let idx = $index) {
+                      <tr>
+                        <td>
+                          @if (anonymizeUsers()) {
+                            <span class="user-name-text">Usuario #{{ idx + 1 }}</span>
+                          } @else {
+                            <a
+                              class="user-name-link"
+                              [routerLink]="['/owner/tickets']"
+                              [queryParams]="{ search: u.username || u.name }"
+                              title="Ver tickets de este usuario"
+                            >
+                              {{ u.name }}
+                            </a>
+                          }
+                        </td>
+                        <td class="inst-cell">{{ u.institution || 'Sin establecimiento' }}</td>
+                        <td class="count-cell">{{ u.count }}</td>
+                      </tr>
+                    }
+                  </tbody>
+                </table>
+              </div>
+            }
+          </div>
+
+          <!-- Resolución desde la perspectiva del usuario -->
+          <div class="chart-card">
+            <h3>Resolución desde la perspectiva del usuario</h3>
+            @if (dashboard()!.user_resolution; as ur) {
+              <div class="perspective-list">
+                <div class="perspective-row">
+                  <span class="persp-label">Resueltos en primera respuesta</span>
+                  <div class="persp-right">
+                    <strong class="persp-num green">{{ ur.first_response_resolved }}</strong>
+                    <span class="persp-pill green">{{ ur.first_response_resolved_pct }}%</span>
+                  </div>
+                </div>
+
+                <div class="perspective-row">
+                  <span class="persp-label">Requirieron reapertura</span>
+                  <div class="persp-right">
+                    <strong class="persp-num orange">{{ ur.required_reopen }}</strong>
+                    <span class="persp-pill orange">{{ ur.required_reopen_pct }}%</span>
+                  </div>
+                </div>
+
+                <div class="perspective-row">
+                  <span class="persp-label">Cerrados sin respuesta del usuario</span>
+                  <div class="persp-right">
+                    <strong class="persp-num muted">{{ ur.closed_without_user_reply }}</strong>
+                    <span class="persp-pill muted">{{ ur.closed_without_user_reply_pct }}%</span>
+                  </div>
+                </div>
+
+                <div class="perspective-row">
+                  <span class="persp-label">Prom. mensajes hasta resolución</span>
+                  <div class="persp-right">
+                    <strong class="persp-num blue">{{ ur.avg_messages_to_resolution.toFixed(1) }}</strong>
+                  </div>
+                </div>
               </div>
             }
           </div>
@@ -446,9 +562,155 @@ const DEFAULT_KPI_ORDER: DashboardKpiId[] = [
     .span-3 { grid-column: span 3; }
 
     .chart-wrap { position: relative; height: 260px; width: 100%; }
-    .doughnut-wrap { height: 260px; }
-    .bar-wrap { height: 280px; }
+    .doughnut-wrap { height: 240px; }
+    .bar-wrap { height: 290px; }
     .empty-note { color: #64748b; font-size: 13px; margin: 12px 0; }
+
+    .type-dot-legend {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      font-size: 12px;
+      color: #64748b;
+      padding-top: 2px;
+    }
+    .type-dot-legend span { display: inline-flex; align-items: center; gap: 6px; }
+    .legend-dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+    .legend-dot.caps, .legend-sq.caps { background: #129b6f; }
+    .legend-dot.hospital, .legend-sq.hospital { background: #1d5fa7; }
+    .legend-dot.otro, .legend-sq.otro { background: #8b8b8b; }
+
+    .type-square-legend {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 14px;
+      font-size: 12.5px;
+      font-weight: 600;
+      padding-top: 4px;
+    }
+    .type-square-legend span { display: inline-flex; align-items: center; gap: 6px; }
+    .type-square-legend span.caps { color: #129b6f; }
+    .type-square-legend span.hospital { color: #1d5fa7; }
+    .type-square-legend span.otro { color: #8b8b8b; }
+    .legend-sq { width: 10px; height: 8px; border-radius: 1.5px; display: inline-block; }
+
+    .bottom-two-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 16px;
+    }
+
+    .card-head-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .anonymize-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      border: 1px solid #cbd5e1;
+      background: #ffffff;
+      color: #64748b;
+      border-radius: 8px;
+      padding: 5px 10px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .anonymize-btn:hover { border-color: #94a3b8; color: #1e293b; }
+    .anonymize-btn.active { border-color: #0f766e; background: #f0fdfa; color: #0f766e; }
+    .anonymize-btn .material-icons { font-size: 15px; }
+
+    .table-scroll { overflow-x: auto; }
+    .top-users-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+    .top-users-table th {
+      text-align: left;
+      padding: 10px 12px;
+      background: #f1f5f9;
+      color: #64748b;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+    }
+    .top-users-table td {
+      padding: 11px 12px;
+      border-bottom: 1px solid #f1f5f9;
+      vertical-align: middle;
+    }
+    .top-users-table tbody tr:nth-child(even) {
+      background: #f8fafc;
+    }
+    .user-name-link {
+      font-weight: 700;
+      color: #1e293b;
+      text-decoration: none;
+    }
+    .user-name-link:hover { color: #0f766e; text-decoration: underline; }
+    .user-name-text { font-weight: 700; color: #475569; }
+    .inst-cell { color: #64748b; font-size: 12.5px; }
+    .count-cell { font-weight: 700; color: #129b6f; font-size: 14px; }
+
+    .perspective-list {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      margin-top: 2px;
+    }
+    .perspective-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      background: #f8fafc;
+      border: 1px solid #f1f5f9;
+      border-radius: 10px;
+      padding: 14px 16px;
+    }
+    .persp-label {
+      font-size: 13.5px;
+      color: #334155;
+      font-weight: 500;
+    }
+    .persp-right {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+    .persp-num {
+      font-family: var(--font-heading, sans-serif);
+      font-size: 20px;
+      font-weight: 700;
+      line-height: 1;
+    }
+    .persp-num.green { color: #129b6f; }
+    .persp-num.orange { color: #e07b24; }
+    .persp-num.muted { color: #64748b; }
+    .persp-num.blue { color: #1d5fa7; }
+
+    .persp-pill {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 38px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 700;
+    }
+    .persp-pill.green { background: #dcfce7; color: #129b6f; }
+    .persp-pill.orange { background: #ffedd5; color: #e07b24; }
+    .persp-pill.muted { background: #e2e8f0; color: #64748b; }
 
     @media (max-width: 1240px) {
       .kpi-grid {
@@ -464,7 +726,7 @@ const DEFAULT_KPI_ORDER: DashboardKpiId[] = [
 
     @media (max-width: 1080px) {
       .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-      .charts-grid { grid-template-columns: 1fr; }
+      .charts-grid, .bottom-two-grid { grid-template-columns: 1fr; }
       .span-2, .span-3 { grid-column: span 1; }
     }
   `]
@@ -477,11 +739,13 @@ export class OwnerDashboardComponent implements OnInit, OnDestroy {
   @ViewChild('statusChart') statusChartRef?: ElementRef<HTMLCanvasElement>;
   @ViewChild('timelineChart') timelineChartRef?: ElementRef<HTMLCanvasElement>;
   @ViewChild('institutionsChart') institutionsChartRef?: ElementRef<HTMLCanvasElement>;
+  @ViewChild('institutionTypesChart') institutionTypesChartRef?: ElementRef<HTMLCanvasElement>;
 
   dashboard = signal<OwnerDashboard | null>(null);
   loading = signal(false);
   errorMessage = signal<string | null>(null);
   period = signal<NonNullable<PeriodQuery['period']>>('all');
+  anonymizeUsers = signal(false);
   customFrom = '';
   customTo = '';
 
@@ -591,6 +855,7 @@ export class OwnerDashboardComponent implements OnInit, OnDestroy {
   private statusChart?: Chart;
   private timelineChart?: Chart;
   private institutionsChart?: Chart;
+  private institutionTypesChart?: Chart;
 
   ngOnInit(): void {
     this.restoreKpiOrder();
@@ -632,7 +897,7 @@ export class OwnerDashboardComponent implements OnInit, OnDestroy {
         next: data => {
           this.dashboard.set(data);
           this.loading.set(false);
-          setTimeout(() => this.renderCharts(data), 0);
+          requestAnimationFrame(() => requestAnimationFrame(() => this.renderCharts(data)));
         },
         error: err => {
           this.loading.set(false);
@@ -741,6 +1006,21 @@ export class OwnerDashboardComponent implements OnInit, OnDestroy {
     }
   }
 
+  hasInstitutionTypes(d: OwnerDashboard): boolean {
+    return (d.institution_types || []).some(t => t.count > 0);
+  }
+
+  private getInstitutionTypeColor(type?: string): string {
+    switch (type) {
+      case 'CAPS':
+        return '#129b6f';
+      case 'Hospital':
+        return '#1d5fa7';
+      default:
+        return '#8b8b8b';
+    }
+  }
+
   private formatDecimal(value?: number | null): string {
     const n = Number(value || 0);
     return Number.isInteger(n) ? String(n) : n.toFixed(1).replace('.', ',');
@@ -826,8 +1106,9 @@ export class OwnerDashboardComponent implements OnInit, OnDestroy {
             {
               label: 'Tickets',
               data: data.top_institutions.map(i => i.count),
-              backgroundColor: '#0284c7',
-              borderRadius: 6
+              backgroundColor: data.top_institutions.map(i => this.getInstitutionTypeColor(i.type)),
+              borderRadius: 4,
+              maxBarThickness: 18
             }
           ]
         },
@@ -837,7 +1118,43 @@ export class OwnerDashboardComponent implements OnInit, OnDestroy {
           maintainAspectRatio: false,
           plugins: { legend: { display: false } },
           scales: {
-            x: { beginAtZero: true, ticks: { precision: 0 } }
+            x: {
+              beginAtZero: true,
+              grid: { color: '#e2e8f0' },
+              border: { display: false },
+              ticks: { precision: 0, color: '#64748b' }
+            },
+            y: {
+              grid: { display: false },
+              border: { color: '#e2e8f0' },
+              ticks: { color: '#475569', font: { size: 12 } }
+            }
+          }
+        }
+      });
+    }
+
+    if (this.institutionTypesChartRef?.nativeElement && this.hasInstitutionTypes(data)) {
+      const types = data.institution_types || [];
+      this.institutionTypesChart = new Chart(this.institutionTypesChartRef.nativeElement, {
+        type: 'doughnut',
+        data: {
+          labels: types.map(t => t.name),
+          datasets: [
+            {
+              data: types.map(t => t.count),
+              backgroundColor: types.map(t => this.getInstitutionTypeColor(t.type || t.name)),
+              borderWidth: 3,
+              borderColor: '#ffffff'
+            }
+          ]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          cutout: '58%',
+          plugins: {
+            legend: { display: false }
           }
         }
       });
@@ -848,8 +1165,10 @@ export class OwnerDashboardComponent implements OnInit, OnDestroy {
     this.statusChart?.destroy();
     this.timelineChart?.destroy();
     this.institutionsChart?.destroy();
+    this.institutionTypesChart?.destroy();
     this.statusChart = undefined;
     this.timelineChart = undefined;
     this.institutionsChart = undefined;
+    this.institutionTypesChart = undefined;
   }
 }

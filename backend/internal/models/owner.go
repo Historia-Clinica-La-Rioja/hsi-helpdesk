@@ -10,6 +10,25 @@ type DailyCount struct {
 type NamedCount struct {
 	Name  string `json:"name"`
 	Count int64  `json:"count"`
+	Type  string `json:"type,omitempty"`
+}
+
+type OwnerTopUserStat struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Username    string `json:"username"`
+	Institution string `json:"institution"`
+	Count       int64  `json:"count"`
+}
+
+type UserResolutionPerspective struct {
+	FirstResponseResolved     int64   `json:"first_response_resolved"`
+	FirstResponseResolvedPct  int     `json:"first_response_resolved_pct"`
+	RequiredReopen            int64   `json:"required_reopen"`
+	RequiredReopenPct         int     `json:"required_reopen_pct"`
+	ClosedWithoutUserReply    int64   `json:"closed_without_user_reply"`
+	ClosedWithoutUserReplyPct int     `json:"closed_without_user_reply_pct"`
+	AvgMessagesToResolution   float64 `json:"avg_messages_to_resolution"`
 }
 
 type OwnerDashboardResponse struct {
@@ -28,8 +47,11 @@ type OwnerDashboardResponse struct {
 	UnassignedTickets    int64        `json:"unassigned_tickets"`
 	TicketsByStatus      []NamedCount `json:"tickets_by_status"`
 	TicketsByDay         []DailyCount `json:"tickets_by_day"`
-	TransfersByDay       []DailyCount `json:"transfers_by_day"`
-	TopInstitutions      []NamedCount `json:"top_institutions"`
+	TransfersByDay       []DailyCount              `json:"transfers_by_day"`
+	TopInstitutions      []NamedCount              `json:"top_institutions"`
+	InstitutionTypes     []NamedCount              `json:"institution_types"`
+	TopUsers             []OwnerTopUserStat        `json:"top_users"`
+	UserResolution       UserResolutionPerspective `json:"user_resolution"`
 }
 
 type OwnerTicketFilter struct {

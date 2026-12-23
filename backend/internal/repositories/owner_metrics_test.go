@@ -141,3 +141,60 @@ func TestBuildDailyMovementCounts_TracksEachActionOnItsOwnDay(t *testing.T) {
 		t.Fatalf("unexpected day 3 counts: %+v", got[2])
 	}
 }
+
+func TestClassifyInstitutionType(t *testing.T) {
+	cases := map[string]string{
+		"Hospital Vera Barros":        "Hospital",
+		"H. Vera Barros":              "Hospital",
+		"CAPS Centro":                 "CAPS",
+		"Centro de Atención Primaria": "CAPS",
+		"Dirección Atención Primaria": "Otro",
+		"":                            "Otro",
+	}
+	for name, want := range cases {
+		if got := classifyInstitutionType(name); got != want {
+			t.Fatalf("classifyInstitutionType(%q) = %q, want %q", name, got, want)
+		}
+	}
+}
+
+func TestCalculateUserResolutionPerspective(t *testing.T) {
+	now := time.Now().UTC()
+	t1 := primitive.NewObjectID() // resuelto en primera respuesta, sin respuesta de usuario (1 msg agente)
+	t2 := primitive.NewObjectID() // resuelto tras 2 msgs agente + 1 msg usuario (3 msgs total)
+	t3 := primitive.NewObjectID() // reabierto y resuelto después (2 msgs agente + 1 msg usuario)
+	t4 := primitive.NewObjectID() // abierto
+
+	tickets := []models.DBTicket{
+		{ID: t1, StateID: ownerStateResolvedID},
+		{ID: t2, StateID: ownerStateResolvedID},
+		{ID: t3, StateID: ownerStateResolvedID, ReopenedAt: &now},
+		{ID: t4, StateID: ownerStateOpenID},
+	}
+
+	msgs := []models.DBMessage{
+		{TicketID: t1, Role: "agent"},
+		{TicketID: t2, Role: "agent"},
+		{TicketID: t2, Role: "user"},
+		{TicketID: t2, Role: "agent"},
+		{TicketID: t3, Role: "agent"},
+		{TicketID: t3, Role: "user"},
+		{TicketID: t3, Role: "agent"},
+		{TicketID: t1, Role: "system"}, // debe ignorarse
+	}
+
+	res := calculateUserResolutionPerspective(tickets, msgs, map[primitive.ObjectID]struct{}{})
+	if res.FirstResponseResolved != 1 || res.FirstResponseResolvedPct != 33 {
+		t.Fatalf("unexpected first response stats: %+v", res)
+	}
+	if res.RequiredReopen != 1 || res.RequiredReopenPct != 25 {
+		t.Fatalf("unexpected reopen stats: %+v", res)
+	}
+	if res.ClosedWithoutUserReply != 1 || res.ClosedWithoutUserReplyPct != 33 {
+		t.Fatalf("unexpected closed without user reply stats: %+v", res)
+	}
+	// Total msgs en 3 tickets resueltos: 1 + 3 + 3 = 7 => 7/3 = 2.3
+	if res.AvgMessagesToResolution != 2.3 {
+		t.Fatalf("expected avg 2.3 messages, got %v", res.AvgMessagesToResolution)
+	}
+}

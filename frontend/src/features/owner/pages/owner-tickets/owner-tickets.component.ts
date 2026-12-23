@@ -908,6 +908,7 @@ export class OwnerTicketsComponent implements OnInit, OnDestroy {
       .subscribe(qp => {
         this.status = qp['status'] || '';
         this.tag = qp['tag'] || '';
+        this.search = qp['search'] || '';
         this.unassigned = qp['unassigned'] === 'true';
         this.unanswered = qp['unanswered'] === 'true';
         this.page.set(1);

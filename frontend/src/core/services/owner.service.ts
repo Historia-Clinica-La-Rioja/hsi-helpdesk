@@ -10,6 +10,25 @@ export interface DailyCount {
 export interface NamedCount {
   name: string;
   count: number;
+  type?: 'CAPS' | 'Hospital' | 'Otro' | string;
+}
+
+export interface OwnerTopUserStat {
+  id: string;
+  name: string;
+  username: string;
+  institution: string;
+  count: number;
+}
+
+export interface UserResolutionPerspective {
+  first_response_resolved: number;
+  first_response_resolved_pct: number;
+  required_reopen: number;
+  required_reopen_pct: number;
+  closed_without_user_reply: number;
+  closed_without_user_reply_pct: number;
+  avg_messages_to_resolution: number;
 }
 
 export interface OwnerAgentRef {
@@ -36,6 +55,9 @@ export interface OwnerDashboard {
   tickets_by_day: DailyCount[];
   transfers_by_day: DailyCount[];
   top_institutions: NamedCount[];
+  institution_types: NamedCount[];
+  top_users: OwnerTopUserStat[];
+  user_resolution: UserResolutionPerspective;
 }
 
 export interface OwnerTicketSummary {

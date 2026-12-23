@@ -325,7 +325,9 @@ func (r *ownerRepository) GetDashboard(from, to *time.Time) (*models.OwnerDashbo
 
 	ticketsByDay, _ := r.aggregateDailyCounts(ctx, r.ticketsCol, ticketMatch, "created_at")
 	transfersByDay, _ := r.aggregateDailyCounts(ctx, r.eventsCol, transferMatch, "created_at")
-	topInstitutions, _ := r.aggregateTopInstitutions(ctx, ticketMatch, 8)
+	topInstitutions, institutionTypes, _ := r.aggregateInstitutionStats(ctx, ticketMatch, 10)
+	topUsers, _ := r.aggregateTopUsers(ctx, ticketMatch, 10)
+	userResolution, _ := r.computeUserResolutionPerspective(ctx, ticketMatch)
 
 	ticketsByStatus := []models.NamedCount{
 		{Name: "abierto", Count: statusMap["abierto"]},
@@ -360,6 +362,9 @@ func (r *ownerRepository) GetDashboard(from, to *time.Time) (*models.OwnerDashbo
 		TicketsByDay:         ticketsByDay,
 		TransfersByDay:       transfersByDay,
 		TopInstitutions:      topInstitutions,
+		InstitutionTypes:     institutionTypes,
+		TopUsers:             topUsers,
+		UserResolution:       userResolution,
 	}, nil
 }
 
@@ -427,16 +432,35 @@ func (r *ownerRepository) aggregateDailyCounts(ctx context.Context, col *mongo.C
 	return out, nil
 }
 
-func (r *ownerRepository) aggregateTopInstitutions(ctx context.Context, match bson.M, limit int) ([]models.NamedCount, error) {
+func classifyInstitutionType(name string) string {
+	normName := normalizeStatQuestion(name)
+	if normName == "" {
+		return "Otro"
+	}
+	words := strings.Fields(normName)
+	for _, w := range words {
+		if w == "caps" || w == "cap" {
+			return "CAPS"
+		}
+	}
+	if strings.Contains(normName, "centro de atencion primaria") || strings.Contains(normName, "centro de salud") {
+		return "CAPS"
+	}
+	if strings.Contains(normName, "hospital") || strings.HasPrefix(normName, "hosp ") || strings.HasPrefix(normName, "h ") {
+		return "Hospital"
+	}
+	return "Otro"
+}
+
+func (r *ownerRepository) aggregateInstitutionStats(ctx context.Context, match bson.M, limit int) ([]models.NamedCount, []models.NamedCount, error) {
 	pipe := mongo.Pipeline{
 		{{Key: "$match", Value: match}},
 		{{Key: "$group", Value: bson.M{"_id": "$institution", "count": bson.M{"$sum": 1}}}},
 		{{Key: "$sort", Value: bson.M{"count": -1}}},
-		{{Key: "$limit", Value: limit}},
 	}
 	cur, err := r.ticketsCol.Aggregate(ctx, pipe)
 	if err != nil {
-		return []models.NamedCount{}, err
+		return []models.NamedCount{}, []models.NamedCount{}, err
 	}
 	defer cur.Close(ctx)
 
@@ -445,23 +469,277 @@ func (r *ownerRepository) aggregateTopInstitutions(ctx context.Context, match bs
 		Count  int64              `bson:"count"`
 	}
 	if err := cur.All(ctx, &rows); err != nil {
-		return []models.NamedCount{}, err
+		return []models.NamedCount{}, []models.NamedCount{}, err
 	}
 	instIDs := make([]primitive.ObjectID, 0, len(rows))
 	for _, row := range rows {
-		instIDs = append(instIDs, row.InstID)
+		if !row.InstID.IsZero() {
+			instIDs = append(instIDs, row.InstID)
+		}
 	}
 	instMap := r.fetchInstitutionMap(ctx, instIDs)
 
-	out := make([]models.NamedCount, 0, len(rows))
+	typeCounts := map[string]int64{
+		"CAPS":     0,
+		"Hospital": 0,
+		"Otro":     0,
+	}
+
+	topOut := make([]models.NamedCount, 0, limit)
 	for _, row := range rows {
 		name := instMap[row.InstID]
 		if name == "" {
 			name = "Sin institución"
 		}
-		out = append(out, models.NamedCount{Name: name, Count: row.Count})
+		instType := classifyInstitutionType(name)
+		typeCounts[instType] += row.Count
+
+		if len(topOut) < limit {
+			topOut = append(topOut, models.NamedCount{
+				Name:  name,
+				Count: row.Count,
+				Type:  instType,
+			})
+		}
+	}
+
+	typesOut := []models.NamedCount{
+		{Name: "CAPS", Count: typeCounts["CAPS"], Type: "CAPS"},
+		{Name: "Hospital", Count: typeCounts["Hospital"], Type: "Hospital"},
+		{Name: "Otro", Count: typeCounts["Otro"], Type: "Otro"},
+	}
+	return topOut, typesOut, nil
+}
+
+func (r *ownerRepository) aggregateTopUsers(ctx context.Context, match bson.M, limit int) ([]models.OwnerTopUserStat, error) {
+	pipe := mongo.Pipeline{
+		{{Key: "$match", Value: match}},
+		{{Key: "$group", Value: bson.M{
+			"_id":          "$created_by",
+			"count":        bson.M{"$sum": 1},
+			"institutions": bson.M{"$push": "$institution"},
+		}}},
+		{{Key: "$sort", Value: bson.M{"count": -1}}},
+		{{Key: "$limit", Value: limit}},
+	}
+	cur, err := r.ticketsCol.Aggregate(ctx, pipe)
+	if err != nil {
+		return []models.OwnerTopUserStat{}, err
+	}
+	defer cur.Close(ctx)
+
+	var rows []struct {
+		UserID       primitive.ObjectID   `bson:"_id"`
+		Count        int64                `bson:"count"`
+		Institutions []primitive.ObjectID `bson:"institutions"`
+	}
+	if err := cur.All(ctx, &rows); err != nil {
+		return []models.OwnerTopUserStat{}, err
+	}
+
+	userIDs := make([]primitive.ObjectID, 0, len(rows))
+	instIDSet := make(map[primitive.ObjectID]struct{})
+	primaryInstByUser := make(map[primitive.ObjectID]primitive.ObjectID, len(rows))
+
+	for _, row := range rows {
+		if !row.UserID.IsZero() {
+			userIDs = append(userIDs, row.UserID)
+		}
+		// Elegir el establecimiento más frecuente de los tickets de este usuario
+		freq := make(map[primitive.ObjectID]int)
+		var bestID primitive.ObjectID
+		bestCnt := 0
+		for _, iid := range row.Institutions {
+			if iid.IsZero() {
+				continue
+			}
+			freq[iid]++
+			if freq[iid] > bestCnt {
+				bestCnt = freq[iid]
+				bestID = iid
+			}
+		}
+		if !bestID.IsZero() {
+			primaryInstByUser[row.UserID] = bestID
+			instIDSet[bestID] = struct{}{}
+		}
+	}
+
+	userMap := r.fetchUserMap(ctx, userIDs)
+	instMap := r.fetchInstitutionMap(ctx, setToSlice(instIDSet))
+
+	out := make([]models.OwnerTopUserStat, 0, len(rows))
+	for _, row := range rows {
+		u := userMap[row.UserID]
+		fallback := "Usuario desconocido"
+		if !row.UserID.IsZero() {
+			fallback = row.UserID.Hex()
+		}
+		instName := "Sin establecimiento"
+		if iid, ok := primaryInstByUser[row.UserID]; ok {
+			if resolved := instMap[iid]; resolved != "" {
+				instName = resolved
+			}
+		}
+		out = append(out, models.OwnerTopUserStat{
+			ID:          row.UserID.Hex(),
+			Name:        formatOwnerUserName(u, fallback),
+			Username:    safeUsername(u),
+			Institution: instName,
+			Count:       row.Count,
+		})
 	}
 	return out, nil
+}
+
+func (r *ownerRepository) computeUserResolutionPerspective(ctx context.Context, ticketMatch bson.M) (models.UserResolutionPerspective, error) {
+	proj := options.Find().SetProjection(bson.M{
+		"_id":         1,
+		"state_id":    1,
+		"reopened_at": 1,
+	})
+	cur, err := r.ticketsCol.Find(ctx, ticketMatch, proj)
+	if err != nil {
+		return models.UserResolutionPerspective{}, err
+	}
+	defer cur.Close(ctx)
+
+	var tickets []models.DBTicket
+	if err := cur.All(ctx, &tickets); err != nil {
+		return models.UserResolutionPerspective{}, err
+	}
+	if len(tickets) == 0 {
+		return models.UserResolutionPerspective{}, nil
+	}
+
+	allIDs := make([]primitive.ObjectID, 0, len(tickets))
+	resolvedIDs := make([]primitive.ObjectID, 0, len(tickets))
+	for _, t := range tickets {
+		allIDs = append(allIDs, t.ID)
+		if t.StateID == ownerStateResolvedID || t.StateID == ownerStateClosedID {
+			resolvedIDs = append(resolvedIDs, t.ID)
+		}
+	}
+
+	// Eventos de reapertura históricos para los tickets del período
+	reopenedEventSet := make(map[primitive.ObjectID]struct{})
+	if evCur, evErr := r.eventsCol.Find(
+		ctx,
+		bson.M{
+			"ticket_id":  bson.M{"$in": allIDs},
+			"event_type": models.EventTicketReopened,
+		},
+		options.Find().SetProjection(bson.M{"ticket_id": 1}),
+	); evErr == nil {
+		var evDocs []struct {
+			TicketID primitive.ObjectID `bson:"ticket_id"`
+		}
+		if err := evCur.All(ctx, &evDocs); err == nil {
+			for _, d := range evDocs {
+				reopenedEventSet[d.TicketID] = struct{}{}
+			}
+		}
+		evCur.Close(ctx)
+	}
+
+	// Mensajes reales de los tickets resueltos en el período
+	var resolvedMsgs []models.DBMessage
+	if len(resolvedIDs) > 0 {
+		if mCur, mErr := r.messagesCol.Find(
+			ctx,
+			bson.M{
+				"ticket_id":         bson.M{"$in": resolvedIDs},
+				"is_auto_generated": bson.M{"$ne": true},
+				"role":              bson.M{"$not": bson.M{"$regex": "^system$", "$options": "i"}},
+			},
+			options.Find().SetProjection(bson.M{"ticket_id": 1, "role": 1}),
+		); mErr == nil {
+			_ = mCur.All(ctx, &resolvedMsgs)
+			mCur.Close(ctx)
+		}
+	}
+
+	return calculateUserResolutionPerspective(tickets, resolvedMsgs, reopenedEventSet), nil
+}
+
+func calculateUserResolutionPerspective(
+	tickets []models.DBTicket,
+	resolvedMessages []models.DBMessage,
+	reopenedEventSet map[primitive.ObjectID]struct{},
+) models.UserResolutionPerspective {
+	totalTickets := int64(len(tickets))
+	if totalTickets == 0 {
+		return models.UserResolutionPerspective{}
+	}
+
+	agentMsgCount := make(map[primitive.ObjectID]int)
+	userMsgCount := make(map[primitive.ObjectID]int)
+	totalMsgCount := make(map[primitive.ObjectID]int)
+
+	for _, m := range resolvedMessages {
+		if m.IsAutoGenerated {
+			continue
+		}
+		role := strings.ToLower(strings.TrimSpace(m.Role))
+		if role == "system" {
+			continue
+		}
+		totalMsgCount[m.TicketID]++
+		if role == "user" {
+			userMsgCount[m.TicketID]++
+		} else {
+			agentMsgCount[m.TicketID]++
+		}
+	}
+
+	var totalResolved int64
+	var firstRespResolved int64
+	var requiredReopen int64
+	var closedWithoutUserReply int64
+	var sumMsgsResolved int64
+
+	for _, t := range tickets {
+		_, hadReopenEvent := reopenedEventSet[t.ID]
+		wasReopened := t.ReopenedAt != nil || t.StateID == ownerStateReopenedID || hadReopenEvent
+		if wasReopened {
+			requiredReopen++
+		}
+
+		isResolved := t.StateID == ownerStateResolvedID || t.StateID == ownerStateClosedID
+		if isResolved {
+			totalResolved++
+			sumMsgsResolved += int64(totalMsgCount[t.ID])
+
+			if !wasReopened && agentMsgCount[t.ID] == 1 {
+				firstRespResolved++
+			}
+			if userMsgCount[t.ID] == 0 {
+				closedWithoutUserReply++
+			}
+		}
+	}
+
+	pct := func(num, den int64) int {
+		if den <= 0 {
+			return 0
+		}
+		return int(math.Round((float64(num) / float64(den)) * 100))
+	}
+
+	avgMsgs := 0.0
+	if totalResolved > 0 {
+		avgMsgs = math.Round((float64(sumMsgsResolved)/float64(totalResolved))*10) / 10
+	}
+
+	return models.UserResolutionPerspective{
+		FirstResponseResolved:     firstRespResolved,
+		FirstResponseResolvedPct:  pct(firstRespResolved, totalResolved),
+		RequiredReopen:            requiredReopen,
+		RequiredReopenPct:         pct(requiredReopen, totalTickets),
+		ClosedWithoutUserReply:    closedWithoutUserReply,
+		ClosedWithoutUserReplyPct: pct(closedWithoutUserReply, totalResolved),
+		AvgMessagesToResolution:   avgMsgs,
+	}
 }
 
 func (r *ownerRepository) ListTickets(filter models.OwnerTicketFilter) (*models.OwnerTicketListResponse, error) {
