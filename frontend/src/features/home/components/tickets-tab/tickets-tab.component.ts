@@ -33,6 +33,7 @@ import {
 import { AuthService } from '../../../../core/services/auth.service';
 import { TransferTicketModalComponent } from './modals/transfer-ticket-modal.component';
 import { KbShortcutModalComponent } from './modals/kb-shortcut-modal.component';
+import { AttachmentViewerComponent } from '../../../../shared/components/attachment-viewer/attachment-viewer.component';
 
 type ViewMode = 'create' | 'list' | 'detail' | 'archived';
 type StatusFilter = 'todos' | 'abierto' | 'en_progreso' | 'reabierto' | 'transferido' | 'resuelto';
@@ -45,6 +46,14 @@ const PRIORITY_WEIGHTS: Record<string, number> = {
   Baja: 1
 };
 
+const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
+const ALLOWED_UPLOAD_EXTS = new Set([
+  'jpg', 'jpeg', 'png', 'webp', 'gif',
+  'mp4', 'webm', 'mov',
+  'mp3',
+  'pdf', 'doc', 'docx', 'xls', 'xlsx', 'txt', 'csv'
+]);
+
 @Component({
   selector: 'app-tickets-tab',
   standalone: true,
@@ -56,7 +65,8 @@ const PRIORITY_WEIGHTS: Record<string, number> = {
     MatChipsModule,
     MatIconModule,
     TransferTicketModalComponent,
-    KbShortcutModalComponent
+    KbShortcutModalComponent,
+    AttachmentViewerComponent
   ],
   template: `
     <div class="tickets-container">
@@ -218,29 +228,47 @@ const PRIORITY_WEIGHTS: Record<string, number> = {
                   #fileInput
                   class="hidden-file-input"
                   multiple
+                  accept="image/*,video/mp4,video/webm,video/quicktime,audio/mpeg,.mp3,.pdf,.doc,.docx,.xls,.xlsx,.txt,.csv"
                   (change)="onFileSelected($event)"
                 />
                 <span class="material-icons clip-icon">attachment</span>
-                @if (attachments().length === 0) {
-                  <p>Arrastrá archivos o hacé click para adjuntar</p>
-                } @else {
-                  <p class="attachments-list">
-                    {{ attachments().length }} archivo(s) seleccionado(s): {{ attachments().join(', ') }}
-                  </p>
-                }
+                <p>
+                  {{ isUploadingFiles() ? 'Subiendo archivos...' : 'Arrastrá archivos o hacé click para adjuntar (máx. 25 MB)' }}
+                </p>
               </div>
+
+              @if (uploadError()) {
+                <p class="upload-error-text">{{ uploadError() }}</p>
+              }
+
+              @if (attachments().length > 0) {
+                <div class="uploaded-chips-row">
+                  @for (att of attachments(); track att) {
+                    <span class="uploaded-chip">
+                      <span class="material-icons">attach_file</span>
+                      <span>{{ getAttachmentLabel(att) }}</span>
+                      <button type="button" (click)="removeAttachment(att)" title="Quitar archivo">×</button>
+                    </span>
+                  }
+                </div>
+              }
             </div>
 
             <div class="separator"></div>
 
             <div class="form-actions">
-              <button type="button" class="cancel-btn" (click)="onCancel()" [disabled]="isSubmitting()">
+              <button
+                type="button"
+                class="cancel-btn"
+                (click)="onCancel()"
+                [disabled]="isSubmitting() || isUploadingFiles()"
+              >
                 Cancelar
               </button>
               <button
                 type="submit"
                 class="send-btn"
-                [disabled]="isSubmitting() || ticketForm.invalid || selectedTags().length < 1 || selectedTags().length > 5"
+                [disabled]="isSubmitting() || isUploadingFiles() || ticketForm.invalid || selectedTags().length < 1 || selectedTags().length > 5"
               >
                 @if (isSubmitting()) {
                   Cargando...
@@ -805,15 +833,39 @@ const PRIORITY_WEIGHTS: Record<string, number> = {
 
                 @if (ticket.attachments.length > 0) {
                   <div class="detail-attachments-section">
-                    <h4>Archivos Adjuntos</h4>
-                    <div class="attachments-grid">
-                      @for (file of ticket.attachments; track file) {
-                        <div class="attachment-file-card">
-                          <span class="material-icons">insert_drive_file</span>
-                          <span class="file-name" [title]="file">{{ file }}</span>
-                        </div>
-                      }
+                    <div class="attachments-section-header">
+                      <h4>Archivos Adjuntos</h4>
+                      <button
+                        type="button"
+                        class="attachments-info-btn"
+                        [class.active]="showAttachmentsInfo()"
+                        (click)="showAttachmentsInfo.set(!showAttachmentsInfo())"
+                        title="Política de retención de archivos"
+                        aria-label="Política de retención de archivos"
+                      >
+                        <span class="material-icons">info_outline</span>
+                      </button>
                     </div>
+
+                    @if (showAttachmentsInfo()) {
+                      <div class="attachments-retention-banner" role="note">
+                        <span class="material-icons banner-icon">schedule</span>
+                        <p>
+                          Todos los archivos multimedia y documentos adjuntos —tanto fuera como dentro de la ventana de chat— serán eliminados automáticamente a las <strong>72 horas</strong> de resolverse el ticket. Se recomienda descargarlos.
+                        </p>
+                        <button
+                          type="button"
+                          class="close-retention-banner-btn"
+                          (click)="showAttachmentsInfo.set(false)"
+                          title="Cerrar"
+                          aria-label="Cerrar aviso"
+                        >
+                          <span class="material-icons">close</span>
+                        </button>
+                      </div>
+                    }
+
+                    <app-attachment-viewer [attachments]="ticket.attachments"></app-attachment-viewer>
                   </div>
                 }
               } @else {
@@ -868,7 +920,12 @@ const PRIORITY_WEIGHTS: Record<string, number> = {
                           <span class="comment-sender">{{ getCommentSender(comment) }}</span>
                           <span class="comment-time">{{ comment.created_at | date:'dd/MM/yyyy HH:mm' }}</span>
                         </div>
-                        <p class="comment-body">{{ comment.content }}</p>
+                        @if (comment.content) {
+                          <p class="comment-body">{{ comment.content }}</p>
+                        }
+                        @if (comment.attachments && comment.attachments.length > 0) {
+                          <app-attachment-viewer [attachments]="comment.attachments"></app-attachment-viewer>
+                        }
                       </div>
                     }
                   }
@@ -898,10 +955,45 @@ const PRIORITY_WEIGHTS: Record<string, number> = {
                       [(ngModel)]="newCommentText"
                       name="newCommentText"
                       [placeholder]="ticket.status === 'resuelto' ? 'Escribí un comentario para reabrir este ticket...' : (isUserRole() ? 'Escribí un comentario o respuesta para el equipo de soporte...' : 'Escribí una respuesta o comentario para el usuario...')"
-                      required
                     ></textarea>
+
+                    @if (commentUploadError()) {
+                      <p class="upload-error-text">{{ commentUploadError() }}</p>
+                    }
+
+                    @if (commentAttachments().length > 0) {
+                      <div class="uploaded-chips-row">
+                        @for (att of commentAttachments(); track att) {
+                          <span class="uploaded-chip">
+                            <span class="material-icons">attach_file</span>
+                            <span>{{ getAttachmentLabel(att) }}</span>
+                            <button type="button" (click)="removeCommentAttachment(att)" title="Quitar archivo">×</button>
+                          </span>
+                        }
+                      </div>
+                    }
+
                     <div class="comment-actions-row">
                       <div class="comment-actions-left">
+                        <input
+                          #chatFileInput
+                          type="file"
+                          class="hidden-file-input"
+                          multiple
+                          accept="image/*,video/mp4,video/webm,video/quicktime,audio/mpeg,.mp3,.pdf,.doc,.docx,.xls,.xlsx,.txt,.csv"
+                          (change)="onCommentFileSelected($event)"
+                        />
+                        <button
+                          type="button"
+                          class="kb-shortcut-btn"
+                          (click)="chatFileInput.click()"
+                          [disabled]="isUploadingCommentFiles()"
+                          title="Adjuntar foto, video o documento (máx. 25 MB)"
+                        >
+                          <span class="material-icons">attach_file</span>
+                          <span>{{ isUploadingCommentFiles() ? 'Subiendo...' : 'Adjuntar' }}</span>
+                        </button>
+
                         @if (!isUserRole()) {
                           <button
                             type="button"
@@ -917,7 +1009,7 @@ const PRIORITY_WEIGHTS: Record<string, number> = {
                       <button
                         type="submit"
                         class="comment-submit-btn"
-                        [disabled]="!newCommentText.trim() || isSendingComment()"
+                        [disabled]="(!newCommentText.trim() && commentAttachments().length === 0) || isSendingComment() || isUploadingCommentFiles()"
                       >
                         Enviar Comentario
                       </button>
@@ -1069,6 +1161,52 @@ const PRIORITY_WEIGHTS: Record<string, number> = {
     .hidden-file-input { display: none; }
     .tag-error { display: block; margin-top: 4px; }
 
+    .upload-error-text {
+      color: #dc2626;
+      font-family: var(--font-body);
+      font-size: 12.5px;
+      font-weight: 500;
+      margin: 6px 0 0;
+    }
+
+    .uploaded-chips-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 8px;
+    }
+
+    .uploaded-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 5px 10px;
+      border-radius: 999px;
+      background: #e6f4f1;
+      border: 1px solid #99f6e4;
+      color: #0f766e;
+      font-family: var(--font-body);
+      font-size: 12.5px;
+      font-weight: 500;
+      max-width: 100%;
+    }
+
+    .uploaded-chip .material-icons {
+      font-size: 15px;
+      flex-shrink: 0;
+    }
+
+    .uploaded-chip button {
+      border: none;
+      background: transparent;
+      color: #0f766e;
+      font-size: 15px;
+      font-weight: 700;
+      line-height: 1;
+      cursor: pointer;
+      padding: 0 2px;
+    }
+
     .label-row {
       display: flex;
       justify-content: space-between;
@@ -1078,6 +1216,95 @@ const PRIORITY_WEIGHTS: Record<string, number> = {
     .char-counter {
       font-size: 11px;
       color: #90A4AE;
+    }
+
+    .attachments-section-header {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-bottom: 8px;
+    }
+
+    .detail-attachments-section .attachments-section-header h4 {
+      margin: 0;
+      line-height: 1.2;
+    }
+
+    .attachments-section-header h4 {
+      margin-bottom: 0;
+    }
+
+    .attachments-info-btn:hover,
+    .attachments-info-btn.active {
+      color: #475569;
+    }
+
+    .attachments-info-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 0;
+      margin: 0;
+      line-height: 1;
+      border: none;
+      background: transparent;
+      color: #94a3b8;
+      cursor: pointer;
+      transition: color 0.15s ease;
+    }
+
+    .attachments-info-btn .material-icons {
+      font-size: 17px;
+      line-height: 1;
+      display: block;
+    }
+
+    .attachments-retention-banner {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      padding: 10px 14px;
+      margin-bottom: 12px;
+      background-color: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 8px;
+      color: #475569;
+      font-family: var(--font-body);
+      font-size: 12.5px;
+      line-height: 1.5;
+      box-sizing: border-box;
+      max-width: 100%;
+    }
+
+    // .attachments-retention-banner .banner-icon {
+    //   font-size: 20px;
+    //   color: #d97706;
+    //   flex-shrink: 0;
+    //   margin-top: 1px;
+    // }
+
+    .attachments-retention-banner p {
+      margin: 0;
+      flex: 1;
+    }
+
+    .close-retention-banner-btn {
+      background: transparent;
+      border: none;
+      color: #94a3b8;
+      cursor: pointer;
+      padding: 2px;
+      display: inline-flex;
+      align-items: center;
+      transition: color 0.15s ease;
+    }
+
+    .close-retention-banner-btn:hover {
+      background-color: rgba(180, 83, 9, 0.1);
+    }
+
+    .close-retention-banner-btn .material-icons {
+      font-size: 17px;
     }
 
     .close-requested-banner {
@@ -1270,15 +1497,7 @@ const PRIORITY_WEIGHTS: Record<string, number> = {
       border-color: var(--color-accent-teal);
     }
     .clip-icon { color: var(--color-accent-teal); font-size: 20px; }
-    .drag-drop-zone p { font-family: var(--font-body); font-size: 13px; color: var(--color-text-muted); }
-    .attachments-list {
-      color: var(--color-text-primary) !important;
-      font-weight: 500;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      max-width: 90%;
-    }
+    .drag-drop-zone p { font-family: var(--font-body); font-size: 13px; color: var(--color-text-muted); margin: 0; }
     .full-width { grid-column: span 2; margin-top: 16px; }
 
     .form-actions { display: flex; justify-content: flex-end; gap: 16px; }
@@ -1767,26 +1986,6 @@ const PRIORITY_WEIGHTS: Record<string, number> = {
       white-space: pre-wrap;
     }
 
-    .attachments-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 12px; }
-    .attachment-file-card {
-      background-color: var(--color-bg-primary);
-      border: 1.5px solid var(--color-border);
-      border-radius: 8px;
-      padding: 10px;
-      display: flex;
-      align-items: center;
-      gap: 8px;
-    }
-    .attachment-file-card .material-icons { color: var(--color-accent-teal); }
-    .attachment-file-card .file-name {
-      font-family: var(--font-body);
-      font-size: 12px;
-      color: var(--color-text-primary);
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-
     .edit-form {
       display: flex;
       flex-direction: column;
@@ -1829,7 +2028,7 @@ const PRIORITY_WEIGHTS: Record<string, number> = {
       display: flex;
       flex-direction: column;
       gap: 16px;
-      max-height: 300px;
+      max-height: 360px;
       overflow-y: auto;
       margin-bottom: 24px;
       padding-right: 8px;
@@ -1857,7 +2056,8 @@ const PRIORITY_WEIGHTS: Record<string, number> = {
 
     .add-comment-form { display: flex; flex-direction: column; gap: 12px; }
     .add-comment-form textarea { height: 120px; padding: 10px; }
-    .comment-actions-row { display: flex; justify-content: space-between; align-items: center; width: 100%; margin-top: 8px; }
+    .comment-actions-row { display: flex; justify-content: space-between; align-items: center; width: 100%; margin-top: 8px; gap: 12px; flex-wrap: wrap; }
+    .comment-actions-left { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     .comment-submit-btn {
       align-self: flex-end;
       height: 38px;
@@ -1906,11 +2106,15 @@ const PRIORITY_WEIGHTS: Record<string, number> = {
       font-size: 13px;
       font-weight: 600;
     }
-    .kb-shortcut-btn:hover {
+    .kb-shortcut-btn:hover:not(:disabled) {
       background-color: var(--color-bg-secondary);
       border-color: var(--color-accent-teal);
       color: var(--color-accent-teal);
       transform: translateY(-1px);
+    }
+    .kb-shortcut-btn:disabled {
+      opacity: 0.6;
+      cursor: not-allowed;
     }
 
     /* Admin Controls */
@@ -2455,6 +2659,7 @@ export class TicketsTabComponent implements OnInit {
   @Output() ticketSelected = new EventEmitter<Ticket>();
 
   private readonly initialViewDecided = signal(false);
+  showAttachmentsInfo = signal(false);
 
   innerViewMode = signal<ViewMode>('create');
   previousListMode = signal<'list' | 'archived'>('list');
@@ -2475,6 +2680,8 @@ export class TicketsTabComponent implements OnInit {
   ticketForm!: FormGroup;
   isSubmitting = signal(false);
   isDragOver = signal(false);
+  isUploadingFiles = signal(false);
+  uploadError = signal<string | null>(null);
   institutions = signal<InstitutionOption[]>([]);
   institutionQuery = signal('');
   priorities = signal<PriorityOption[]>([]);
@@ -2522,6 +2729,9 @@ export class TicketsTabComponent implements OnInit {
   editPriority = 'Media';
   newCommentText = '';
   isSendingComment = signal(false);
+  isUploadingCommentFiles = signal(false);
+  commentAttachments = signal<string[]>([]);
+  commentUploadError = signal<string | null>(null);
   ticketComments = computed(() => this.selectedTicket()?.messages || []);
 
   // Toast getters delegating to TicketService
@@ -2962,7 +3172,7 @@ export class TicketsTabComponent implements OnInit {
     this.userTagFilter.set('all');
   }
 
-  // --- Create Form ---
+  // --- Create Form & Attachments ---
 
   showError(field: string): boolean {
     const control = this.ticketForm.get(field);
@@ -2994,8 +3204,11 @@ export class TicketsTabComponent implements OnInit {
   }
 
   onFileSelected(event: Event): void {
-    const files = (event.target as HTMLInputElement).files;
-    if (files) this.processFiles(files);
+    const input = event.target as HTMLInputElement;
+    if (input.files && input.files.length > 0) {
+      this.processFiles(input.files);
+      input.value = '';
+    }
   }
 
   onDragOver(event: DragEvent): void {
@@ -3011,7 +3224,60 @@ export class TicketsTabComponent implements OnInit {
     event.preventDefault();
     this.isDragOver.set(false);
     const files = event.dataTransfer?.files;
-    if (files) this.processFiles(files);
+    if (files && files.length > 0) {
+      this.processFiles(files);
+    }
+  }
+
+  removeAttachment(url: string): void {
+    this.attachments.update(curr => curr.filter(a => a !== url));
+  }
+
+  onCommentFileSelected(event: Event): void {
+    const input = event.target as HTMLInputElement;
+    if (!input.files || input.files.length === 0) return;
+
+    this.commentUploadError.set(null);
+    const validFiles: File[] = [];
+
+    for (const file of Array.from(input.files)) {
+      const err = this.validateFile(file);
+      if (err) {
+        this.commentUploadError.set(err);
+        continue;
+      }
+      validFiles.push(file);
+    }
+
+    input.value = '';
+    if (validFiles.length === 0) return;
+
+    this.isUploadingCommentFiles.set(true);
+    let pending = validFiles.length;
+
+    for (const file of validFiles) {
+      this.ticketService
+        .uploadAttachment(file)
+        .pipe(takeUntilDestroyed(this.destroyRef))
+        .subscribe({
+          next: res => {
+            this.commentAttachments.update(curr => [...curr, res.url]);
+            if (--pending === 0) this.isUploadingCommentFiles.set(false);
+          },
+          error: err => {
+            this.commentUploadError.set(err.error?.error || `No se pudo subir "${file.name}".`);
+            if (--pending === 0) this.isUploadingCommentFiles.set(false);
+          }
+        });
+    }
+  }
+
+  removeCommentAttachment(url: string): void {
+    this.commentAttachments.update(curr => curr.filter(a => a !== url));
+  }
+
+  getAttachmentLabel(raw: string): string {
+    return decodeURIComponent(raw.split('/').pop() || raw);
   }
 
   onCancel(): void {
@@ -3021,7 +3287,12 @@ export class TicketsTabComponent implements OnInit {
 
   onSubmit(event: Event): void {
     event.preventDefault();
-    if (this.ticketForm.invalid || this.selectedTags().length < 1 || this.selectedTags().length > 5) {
+    if (
+      this.isUploadingFiles() ||
+      this.ticketForm.invalid ||
+      this.selectedTags().length < 1 ||
+      this.selectedTags().length > 5
+    ) {
       return;
     }
 
@@ -3048,6 +3319,10 @@ export class TicketsTabComponent implements OnInit {
   // --- Ticket Detail, Edit & Comments ---
 
   onSelectTicket(ticket: Ticket): void {
+    this.showAttachmentsInfo.set(false);
+    this.commentAttachments.set([]);
+    this.commentUploadError.set(null);
+
     if (!this.isUserRole()) {
       this.markTicketAsRead(ticket.id);
     }
@@ -3175,19 +3450,22 @@ export class TicketsTabComponent implements OnInit {
 
   onSubmitComment(event: Event): void {
     event.preventDefault();
-    if (this.isSendingComment()) return;
+    if (this.isSendingComment() || this.isUploadingCommentFiles()) return;
 
     const ticket = this.selectedTicket();
     const txt = this.newCommentText.trim();
-    if (!ticket || !txt) return;
+    const files = this.commentAttachments();
+    if (!ticket || (!txt && files.length === 0)) return;
 
     this.isSendingComment.set(true);
     this.ticketService
-      .addComment(ticket.id, txt)
+      .addComment(ticket.id, txt, files)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: () => {
           this.newCommentText = '';
+          this.commentAttachments.set([]);
+          this.commentUploadError.set(null);
           this.ticketService
             .getTicketDetails(ticket.id)
             .pipe(takeUntilDestroyed(this.destroyRef))
@@ -3202,6 +3480,7 @@ export class TicketsTabComponent implements OnInit {
         },
         error: err => {
           console.error('Error adding comment:', err);
+          this.commentUploadError.set(err.error?.error || 'No se pudo enviar el comentario.');
           this.isSendingComment.set(false);
         }
       });
@@ -3566,12 +3845,54 @@ export class TicketsTabComponent implements OnInit {
     this.institutionQuery.set('');
     this.selectedTags.set([]);
     this.attachments.set([]);
+    this.uploadError.set(null);
     this.selectedPriority.set('Media');
   }
 
+  private validateFile(file: File): string | null {
+    if (file.size <= 0 || file.size > MAX_UPLOAD_BYTES) {
+      return `"${file.name}" supera el límite permitido de 25 MB.`;
+    }
+    const ext = (file.name.split('.').pop() || '').toLowerCase();
+    if (!ALLOWED_UPLOAD_EXTS.has(ext)) {
+      return `Formato no permitido para "${file.name}". Usá imágenes, videos (MP4/WEBM/MOV), audio (MP3), PDF, Word, Excel o TXT.`;
+    }
+    return null;
+  }
+
   private processFiles(files: FileList): void {
-    const names = Array.from(files).map(f => f.name);
-    this.attachments.update(prev => [...prev, ...names]);
+    this.uploadError.set(null);
+    const validFiles: File[] = [];
+
+    for (const file of Array.from(files)) {
+      const err = this.validateFile(file);
+      if (err) {
+        this.uploadError.set(err);
+        continue;
+      }
+      validFiles.push(file);
+    }
+
+    if (validFiles.length === 0) return;
+
+    this.isUploadingFiles.set(true);
+    let pending = validFiles.length;
+
+    for (const file of validFiles) {
+      this.ticketService
+        .uploadAttachment(file)
+        .pipe(takeUntilDestroyed(this.destroyRef))
+        .subscribe({
+          next: res => {
+            this.attachments.update(prev => [...prev, res.url]);
+            if (--pending === 0) this.isUploadingFiles.set(false);
+          },
+          error: err => {
+            this.uploadError.set(err.error?.error || `No se pudo subir "${file.name}".`);
+            if (--pending === 0) this.isUploadingFiles.set(false);
+          }
+        });
+    }
   }
 
   private scrollToBottom(): void {

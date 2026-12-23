@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/Historia-Clinica-La-Rioja/hsi-helpdesk/internal/models"
 	"github.com/Historia-Clinica-La-Rioja/hsi-helpdesk/internal/services"
@@ -34,7 +35,8 @@ type UpdateTicketRequest struct {
 }
 
 type AddMessageRequest struct {
-	Content string `json:"content" binding:"required"`
+	Content     string   `json:"content"`
+	Attachments []string `json:"attachments"`
 }
 
 type UpdateTicketStatusRequest struct {
@@ -173,7 +175,12 @@ func (h *TicketHandler) AddMessage(c *gin.Context) {
 		return
 	}
 
-	apiMsg, err := h.ticketService.AddMessage(userObjID, role, ticketObjID, req.Content)
+	if strings.TrimSpace(req.Content) == "" && len(req.Attachments) == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Debés enviar un mensaje o al menos un archivo adjunto"})
+		return
+	}
+
+	apiMsg, err := h.ticketService.AddMessage(userObjID, role, ticketObjID, req.Content, req.Attachments...)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Error al guardar el comentario: " + err.Error()})
 		return

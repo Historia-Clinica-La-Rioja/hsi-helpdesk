@@ -36,6 +36,7 @@ type appHandlers struct {
 	presence    *handlers.PresenceHandler
 	owner       *handlers.OwnerHandler
 	shift       *handlers.ShiftHandler
+	attachment  *handlers.AttachmentHandler
 }
 
 func main() {
@@ -68,10 +69,11 @@ func main() {
 		institution: handlers.NewInstitutionHandler(institutionRepo),
 		priority:    handlers.NewPriorityHandler(priorityRepo),
 		faq:         handlers.NewFaqHandler(faqRepo),
-		chatbot:     handlers.NewChatbotHandler(faqRepo, eventRepo),
-		presence:    handlers.NewPresenceHandler(eventRepo),
-		owner:       handlers.NewOwnerHandler(services.NewOwnerService(ownerRepo)),
-		shift:       handlers.NewShiftHandler(shiftService),
+    chatbot:    handlers.NewChatbotHandler(faqRepo, eventRepo),
+		presence:   handlers.NewPresenceHandler(eventRepo),
+		owner:      handlers.NewOwnerHandler(services.NewOwnerService(ownerRepo)),
+		shift:      handlers.NewShiftHandler(shiftService),
+		attachment: handlers.NewAttachmentHandler(db, os.Getenv("UPLOAD_DIR")),
 	}
 
 	router := setupRouter(h)
@@ -85,6 +87,8 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	h.attachment.StartCleanupWorker(ctx)
 
 	go func() {
 		log.Printf("Servidor iniciado en el puerto %s", cfg.ServerPort)
@@ -109,6 +113,7 @@ func main() {
 
 func setupRouter(h appHandlers) *gin.Engine {
 	router := gin.Default()
+	router.MaxMultipartMemory = 8 << 20
 	router.Use(middleware.CORS())
 
 	supportOnly := middleware.RequireRoles("agent", "owner", "admin")
@@ -153,6 +158,10 @@ func setupRouter(h appHandlers) *gin.Engine {
 				presence.POST("/heartbeat", h.presence.Heartbeat)
 				presence.POST("/offline", h.presence.Offline)
 			}
+
+			protected.POST("/attachments", h.attachment.Upload)
+			protected.GET("/attachments/:id", h.attachment.Serve)
+			protected.GET("/attachments/:id/:filename", h.attachment.Serve)
 
 			tickets := protected.Group("/tickets")
 			{
