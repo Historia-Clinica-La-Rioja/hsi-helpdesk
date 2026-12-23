@@ -4,6 +4,7 @@ import { RouterOutlet, Router, NavigationEnd } from '@angular/router';
 import { filter } from 'rxjs';
 import { AuthService } from '../../core/services/auth.service';
 import { TicketService } from '../../core/services/ticket.service';
+import { PresenceService } from '../../core/services/presence.service';
 import { ChatbotWidgetComponent } from '../chatbot/chatbot-widget.component';
 import { HsiRobotLogoComponent } from '../../shared/components/hsi-robot-logo/hsi-robot-logo.component';
 
@@ -21,7 +22,7 @@ import { HsiRobotLogoComponent } from '../../shared/components/hsi-robot-logo/hs
         <div class="sidebar-top">
           <div
             class="user-avatar-circle"
-            [attr.data-tooltip]="(isUserRole() ? 'Perfil de usuario' : 'Perfil de agente') + ': ' + currentUserDisplayName()"
+            [attr.data-tooltip]="(isUserRole() ? 'Perfil de usuario' : isOwnerRole() ? 'Perfil de propietario' : 'Perfil de agente') + ': ' + currentUserDisplayName()"
           >
             {{ currentUserInitials() }}
           </div>
@@ -69,6 +70,16 @@ import { HsiRobotLogoComponent } from '../../shared/components/hsi-robot-logo/hs
               <span class="material-icons">archive</span>
             </div>
           } @else {
+            @if (isOwnerRole()) {
+              <div
+                class="sidebar-item owner-shortcut"
+                (click)="onOwnerPanelClick()"
+                title="Panel de Propietario (/owner)"
+              >
+                <span class="material-icons">admin_panel_settings</span>
+              </div>
+            }
+
             <div
               class="sidebar-item"
               [class.active]="isRouteActive('list')"
@@ -92,6 +103,15 @@ import { HsiRobotLogoComponent } from '../../shared/components/hsi-robot-logo/hs
 
             <div
               class="sidebar-item"
+              [class.active]="isShiftsActive()"
+              (click)="onShiftsClick()"
+              title="Agenda de Guardias"
+            >
+              <span class="material-icons">calendar_month</span>
+            </div>
+
+            <div
+              class="sidebar-item"
               [class.active]="isRouteActive('archived')"
               (click)="onArchivedTicketsClick()"
               title="Tickets archivados"
@@ -108,17 +128,19 @@ import { HsiRobotLogoComponent } from '../../shared/components/hsi-robot-logo/hs
         </div>
       </aside>
 
-      <main class="main-content">
-        <div class="top-spacer"></div>
+      <main class="main-content" [class.full-bleed]="isShiftsActive()">
+        @if (!isShiftsActive()) {
+          <div class="top-spacer"></div>
+        }
 
-        <div class="content-area">
-          <div class="content-card">
+        <div class="content-area" [class.full-bleed]="isShiftsActive()">
+          <div class="content-card" [class.full-bleed]="isShiftsActive()">
             <router-outlet></router-outlet>
           </div>
         </div>
 
         @if (isUserRole()) {
-          <app-chatbot-widget (navigateToTickets)="onChatbotCTAClick()"></app-chatbot-widget>
+          <app-chatbot-widget></app-chatbot-widget>
         }
       </main>
     </div>
@@ -304,6 +326,16 @@ import { HsiRobotLogoComponent } from '../../shared/components/hsi-robot-logo/hs
       background-color: rgba(255,255,255,0.08);
     }
 
+    .sidebar-item.owner-shortcut {
+      color: #FFB547;
+      background-color: rgba(255, 181, 71, 0.12);
+    }
+
+    .sidebar-item.owner-shortcut:hover {
+      background-color: rgba(255, 181, 71, 0.22);
+      color: #FFD180;
+    }
+
     .sidebar-item .material-icons {
       font-size: 24px;
     }
@@ -358,6 +390,10 @@ import { HsiRobotLogoComponent } from '../../shared/components/hsi-robot-logo/hs
       overflow-y: auto;
     }
 
+    .main-content.full-bleed {
+      overflow: hidden;
+    }
+
     .top-spacer {
       height: 24px;
       flex-shrink: 0;
@@ -369,6 +405,12 @@ import { HsiRobotLogoComponent } from '../../shared/components/hsi-robot-logo/hs
       display: flex;
     }
 
+    .content-area.full-bleed {
+      padding: 0;
+      min-height: 0;
+      height: 100%;
+    }
+
     .content-card {
       width: 100%;
       background-color: var(--color-bg-primary);
@@ -377,6 +419,16 @@ import { HsiRobotLogoComponent } from '../../shared/components/hsi-robot-logo/hs
       border: 1px solid var(--color-border);
       overflow: hidden;
       min-height: 520px;
+    }
+
+    .content-card.full-bleed {
+      border-radius: 0;
+      border: none;
+      box-shadow: none;
+      min-height: 0;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
     }
 
     .logout-overlay {
@@ -660,10 +712,12 @@ import { HsiRobotLogoComponent } from '../../shared/components/hsi-robot-logo/hs
 export class HomeComponent {
   private readonly authService = inject(AuthService);
   private readonly ticketService = inject(TicketService);
+  private readonly presenceService = inject(PresenceService);
   public readonly router = inject(Router);
 
   currentUserRole = computed(() => (this.authService.currentUser()?.role || '').toLowerCase());
   isUserRole = computed(() => this.currentUserRole() === 'user');
+  isOwnerRole = computed(() => this.currentUserRole() === 'owner');
   hasTickets = computed(() => this.ticketService.hasTickets());
   activeCount = computed(() => this.ticketService.activeCount());
 
@@ -699,6 +753,7 @@ export class HomeComponent {
       const user = this.authService.currentUser();
       if (!user) return;
 
+      this.presenceService.start();
       this.ticketService.loadTicketsForUser(user.username);
       this.checkAgentRedirect();
 
@@ -726,6 +781,10 @@ export class HomeComponent {
         this.router.navigate(['/home/tickets']);
       }
     }
+  }
+
+  onOwnerPanelClick(): void {
+    this.router.navigate(['/owner/dashboard']);
   }
 
   onHistoryIconClick(): void {
@@ -758,6 +817,14 @@ export class HomeComponent {
     return this.router.url.includes('/home/knowledge-base');
   }
 
+  onShiftsClick(): void {
+    this.router.navigate(['/home/shifts']);
+  }
+
+  isShiftsActive(): boolean {
+    return this.router.url.includes('/home/shifts');
+  }
+
   isRouteActive(viewParam: 'list' | 'create' | 'archived'): boolean {
     if (!this.router.url.includes('/home/tickets')) return false;
 
@@ -768,10 +835,6 @@ export class HomeComponent {
       return !view || view === 'list';
     }
     return view === viewParam;
-  }
-
-  onChatbotCTAClick(): void {
-    this.router.navigate(['/home/tickets'], { queryParams: { view: 'list' } });
   }
 
   closeAboutModal(): void {
@@ -792,6 +855,7 @@ export class HomeComponent {
 
   confirmLogout(): void {
     this.showLogoutConfirm.set(false);
+    this.presenceService.stop(true);
     this.ticketService.clearTickets();
     if (typeof sessionStorage !== 'undefined') {
       sessionStorage.removeItem('hsi_chat_messages');

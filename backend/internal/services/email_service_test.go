@@ -302,7 +302,7 @@ func (m *emailFlowTicketRepo) FindInstitutionsByIDs(ids []primitive.ObjectID) ([
 func TestEmailFlow_LifecycleAndPendingRules(t *testing.T) {
 	repo := newEmailFlowTicketRepo()
 	spy := &spyEmailService{}
-	svc := NewTicketService(repo, spy)
+	svc := NewTicketService(repo, nil, spy)
 
 	userID := primitive.NewObjectID()
 	agent1ID := primitive.NewObjectID()

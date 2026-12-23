@@ -739,7 +739,6 @@ export class ChatbotWidgetComponent implements AfterViewChecked {
       try {
         sessionStorage.setItem(CHAT_MESSAGES_KEY, JSON.stringify(this.messages()));
       } catch {
-        // Ignorar errores de cuota de sessionStorage
       }
     });
 
@@ -747,7 +746,6 @@ export class ChatbotWidgetComponent implements AfterViewChecked {
       try {
         sessionStorage.setItem(CHAT_OPEN_KEY, String(this.isOpen()));
       } catch {
-        // Ignorar errores de cuota de sessionStorage
       }
     });
 
@@ -853,7 +851,8 @@ export class ChatbotWidgetComponent implements AfterViewChecked {
     this.http
       .post<ChatbotAskResponse>('/api/chatbot/ask', {
         question: input,
-        failedAttempts: this.failedAttempts
+        failedAttempts: this.failedAttempts,
+        clientEventId: this.createEventId()
       })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
@@ -880,6 +879,18 @@ export class ChatbotWidgetComponent implements AfterViewChecked {
     this.failedAttempts = 0;
     this.shouldAutoScroll = true;
 
+    this.http
+      .post('/api/chatbot/interaction', {
+        source: 'faq_option',
+        faqId: faq.id || '',
+        question: faq.questions,
+        label: faq.label || '',
+        escalatedToTicket: false,
+        clientEventId: this.createEventId()
+      })
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({ error: () => {} });
+
     this.addMessage('user', faq.questions);
     this.isTyping.set(true);
     setTimeout(() => this.scrollToBottom(), 50);
@@ -902,6 +913,19 @@ export class ChatbotWidgetComponent implements AfterViewChecked {
   }
 
   triggerCTA(): void {
+    const lastUserMsg =
+      [...this.messages()].reverse().find(m => m.sender === 'user')?.content || 'Derivación a ticket';
+
+    this.http
+      .post('/api/chatbot/interaction', {
+        source: 'escalation_cta',
+        question: lastUserMsg,
+        escalatedToTicket: true,
+        clientEventId: this.createEventId()
+      })
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({ error: () => {} });
+
     this.closeChat();
     this.router.navigate(['/home/tickets'], { queryParams: { view: 'create' } });
   }
@@ -978,6 +1002,13 @@ export class ChatbotWidgetComponent implements AfterViewChecked {
     return `msg_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
   }
 
+  private createEventId(): string {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID();
+    }
+    return `evt_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+  }
+
   private scrollToBottom(): void {
     if (!this.scrollContainer || !this.shouldAutoScroll) {
       return;
@@ -987,7 +1018,6 @@ export class ChatbotWidgetComponent implements AfterViewChecked {
       const el = this.scrollContainer.nativeElement;
       el.scrollTop = el.scrollHeight;
     } catch {
-      // Ignorar si el elemento aún no está disponible
     }
   }
 }

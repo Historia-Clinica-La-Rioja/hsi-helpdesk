@@ -141,6 +141,8 @@ func (r *ticketRepository) Update(ticket *models.DBTicket) error {
 		"pending_agent_reply":      ticket.PendingAgentReply,
 		"last_user_message_id":     ticket.LastUserMessageID,
 		"last_notified_message_id": ticket.LastNotifiedMessageID,
+		"transfer_count":           ticket.TransferCount,
+		"first_agent_reply_at":     ticket.FirstAgentReplyAt,
 	}}
 
 	_, err := r.ticketsCol.UpdateOne(ctx, filter, update)
