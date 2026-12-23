@@ -52,6 +52,12 @@ type ChangeTicketPriorityRequest struct {
 	Priority string `json:"priority" binding:"required"`
 }
 
+type TransferAttemptRequest struct {
+	Status     string `json:"status" binding:"required"` // "cancelled" | "failed"
+	Reason     string `json:"reason"`
+	AssignedTo string `json:"assigned_to"`
+}
+
 // POST /api/tickets
 func (h *TicketHandler) CreateTicket(c *gin.Context) {
 	userObjID, _, ok := extractAuthUser(c)
@@ -239,6 +245,41 @@ func (h *TicketHandler) AssignTicket(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, updated)
+}
+
+// POST /api/tickets/:id/transfer-attempt
+func (h *TicketHandler) RecordTransferAttempt(c *gin.Context) {
+	ticketObjID, ok := parseObjectIDParam(c, "id", "ID de ticket inválido")
+	if !ok {
+		return
+	}
+	userObjID, role, ok := extractAuthUser(c)
+	if !ok {
+		return
+	}
+
+	var req TransferAttemptRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Datos inválidos: " + err.Error()})
+		return
+	}
+
+	var targetID *primitive.ObjectID
+	if req.AssignedTo != "" {
+		parsed, err := primitive.ObjectIDFromHex(req.AssignedTo)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "ID de agente destino inválido"})
+			return
+		}
+		targetID = &parsed
+	}
+
+	if err := h.ticketService.RecordTransferAttempt(userObjID, role, ticketObjID, req.Status, req.Reason, targetID); err != nil {
+		c.JSON(http.StatusForbidden, gin.H{"error": err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{"status": "recorded"})
 }
 
 // GET /api/agents

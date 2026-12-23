@@ -43,7 +43,8 @@ export class LoginAdminComponent {
         next: () => {
           this.isLoading.set(false);
           this.adminPassword = '';
-          this.router.navigate(['/home/tickets']);
+          const role = (this.authService.currentUser()?.role || '').toLowerCase();
+          this.router.navigate([role === 'owner' ? '/owner/dashboard' : '/home/tickets']);
         },
         error: err => {
           this.isLoading.set(false);
