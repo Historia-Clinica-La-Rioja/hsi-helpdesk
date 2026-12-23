@@ -7,28 +7,32 @@ import (
 )
 
 type DBTicket struct {
-	ID               primitive.ObjectID   `bson:"_id,omitempty" json:"id"`
-	Title            string               `bson:"title" json:"title"`
-	Body             string               `bson:"body" json:"body"`
-	CreatedBy        primitive.ObjectID   `bson:"created_by" json:"created_by"`
-	AssignedTo       *primitive.ObjectID  `bson:"assigned_to" json:"assigned_to,omitempty"`
-	Institution      primitive.ObjectID   `bson:"institution" json:"institution"`
-	Attachments      []string             `bson:"attachments" json:"attachments"`
-	Tags             []primitive.ObjectID `bson:"tags" json:"tags"`
-	CreatedAt        time.Time            `bson:"created_at" json:"created_at"`
-	UpdatedAt        time.Time            `bson:"updated_at" json:"updated_at"`
-	PriorityID       primitive.ObjectID   `bson:"priority_id" json:"priority_id"`
-	StateID          primitive.ObjectID   `bson:"state_id" json:"state_id"`
-	EditCount        int                  `bson:"edit_count" json:"edit_count"`
-	ClosedAt         *time.Time           `bson:"closed_at,omitempty" json:"closed_at,omitempty"`
-	ResolvedAt       *time.Time           `bson:"resolved_at,omitempty" json:"resolved_at,omitempty"`
-	ReopenedAt       *time.Time           `bson:"reopened_at,omitempty" json:"reopened_at,omitempty"`
-	TransferReason   string               `bson:"transfer_reason,omitempty" json:"transfer_reason,omitempty"`
-	CloseRequested   bool                 `bson:"close_requested" json:"close_requested"`
-	CloseRequestedBy *primitive.ObjectID  `bson:"close_requested_by,omitempty" json:"close_requested_by,omitempty"`
-	CloseRejectedAt  *time.Time           `bson:"close_rejected_at,omitempty" json:"close_rejected_at,omitempty"`
-	ResolvedBy       *primitive.ObjectID  `bson:"resolved_by,omitempty" json:"resolved_by,omitempty"`
-	ContactEmail     string               `bson:"contact_email,omitempty" json:"contact_email,omitempty"`
+	ID                    primitive.ObjectID   `bson:"_id,omitempty" json:"id"`
+	Title                 string               `bson:"title" json:"title"`
+	Body                  string               `bson:"body" json:"body"`
+	CreatedBy             primitive.ObjectID   `bson:"created_by" json:"created_by"`
+	AssignedTo            *primitive.ObjectID  `bson:"assigned_to" json:"assigned_to,omitempty"`
+	Institution           primitive.ObjectID   `bson:"institution" json:"institution"`
+	Attachments           []string             `bson:"attachments" json:"attachments"`
+	Tags                  []primitive.ObjectID `bson:"tags" json:"tags"`
+	CreatedAt             time.Time            `bson:"created_at" json:"created_at"`
+	UpdatedAt             time.Time            `bson:"updated_at" json:"updated_at"`
+	PriorityID            primitive.ObjectID   `bson:"priority_id" json:"priority_id"`
+	StateID               primitive.ObjectID   `bson:"state_id" json:"state_id"`
+	EditCount             int                  `bson:"edit_count" json:"edit_count"`
+	ClosedAt              *time.Time           `bson:"closed_at,omitempty" json:"closed_at,omitempty"`
+	ResolvedAt            *time.Time           `bson:"resolved_at,omitempty" json:"resolved_at,omitempty"`
+	ReopenedAt            *time.Time           `bson:"reopened_at,omitempty" json:"reopened_at,omitempty"`
+	TransferReason        string               `bson:"transfer_reason,omitempty" json:"transfer_reason,omitempty"`
+	CloseRequested        bool                 `bson:"close_requested" json:"close_requested"`
+	CloseRequestedBy      *primitive.ObjectID  `bson:"close_requested_by,omitempty" json:"close_requested_by,omitempty"`
+	CloseRejectedAt       *time.Time           `bson:"close_rejected_at,omitempty" json:"close_rejected_at,omitempty"`
+	ResolvedBy            *primitive.ObjectID  `bson:"resolved_by,omitempty" json:"resolved_by,omitempty"`
+	ContactEmail          string               `bson:"contact_email,omitempty" json:"contact_email,omitempty"`
+	FirstAssignedAt       *time.Time           `bson:"first_assigned_at,omitempty" json:"first_assigned_at,omitempty"`
+	PendingAgentReply     bool                 `bson:"pending_agent_reply,omitempty" json:"pending_agent_reply,omitempty"`
+	LastUserMessageID     *primitive.ObjectID  `bson:"last_user_message_id,omitempty" json:"last_user_message_id,omitempty"`
+	LastNotifiedMessageID *primitive.ObjectID  `bson:"last_notified_message_id,omitempty" json:"last_notified_message_id,omitempty"`
 }
 
 type DBMessage struct {
@@ -93,12 +97,12 @@ type APITicket struct {
 }
 
 type APIMessage struct {
-	ID        string    `json:"id"`
-	SenderID  string    `json:"sender_id"`
-	Role      string    `json:"role"`
-	Content   string    `json:"content"`
+	ID          string    `json:"id"`
+	SenderID    string    `json:"sender_id"`
+	Role        string    `json:"role"`
+	Content     string    `json:"content"`
 	Attachments []string  `json:"attachments,omitempty"`
-	CreatedAt time.Time `json:"created_at"`
+	CreatedAt   time.Time `json:"created_at"`
 }
 
 type APIAgent struct {

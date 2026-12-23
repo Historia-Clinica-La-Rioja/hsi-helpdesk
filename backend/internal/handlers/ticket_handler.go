@@ -27,7 +27,7 @@ type CreateTicketRequest struct {
 	Priority    string   `json:"priority"`
 	Tags        []string `json:"tags"`
 	Attachments []string `json:"attachments"`
-	Email       string   `json:"email" binding:"required"`
+	Email       string   `json:"email"`
 }
 
 type UpdateTicketRequest struct {
@@ -66,25 +66,18 @@ func (h *TicketHandler) CreateTicket(c *gin.Context) {
 		return
 	}
 
-	validEmail, err := services.ValidateEmailFormat(req.Email)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-		return
-	}
-
 	priority := req.Priority
 	if priority == "" {
 		priority = "Media"
 	}
 
 	apiTicket := &models.APITicket{
-		Title:        req.Title,
-		Description:  req.Description,
-		Institution:  req.Institution,
-		Priority:     priority,
-		Tags:         req.Tags,
-		Attachments:  req.Attachments,
-		ContactEmail: validEmail,
+		Title:       req.Title,
+		Description: req.Description,
+		Institution: req.Institution,
+		Priority:    priority,
+		Tags:        req.Tags,
+		Attachments: req.Attachments,
 	}
 
 	created, err := h.ticketService.CreateTicket(userObjID, apiTicket)

@@ -52,9 +52,12 @@ type EmailAuditRecorder func(ticketID, userID primitive.ObjectID, description st
 
 type EmailService interface {
 	ValidateEmail(raw string) (string, error)
-	NotifyTicketCreated(ticketID, actorID primitive.ObjectID, recipient, title string, createdAt time.Time)
-	NotifyAgentReply(ticketID, messageID, agentID primitive.ObjectID, recipient, title, agentName, replyContent string, attachmentsCount int, repliedAt time.Time)
-	NotifyTicketResolved(ticketID, actorID primitive.ObjectID, recipient, title string, tags []string, resolverName string, createdAt, resolvedAt time.Time)
+	SendVerificationCode(recipient, userName, code string, expiresMinutes int) error
+	NotifyTicketAssigned(ticketID, agentID primitive.ObjectID, recipient, title, institution, priority, agentName string, assignedAt time.Time)
+	NotifyTicketTransferred(ticketID, actorID, toAgentID primitive.ObjectID, recipient, title, fromAgentName, toAgentName, reason string, transferredAt time.Time)
+	NotifyTicketResolved(ticketID, actorID primitive.ObjectID, recipient, title string, tags []string, resolverName, resolutionText string, resolutionAttachments int, createdAt, resolvedAt time.Time)
+	NotifyAgentPendingReply(ticketID, messageID, agentID primitive.ObjectID, recipient, title, userName, messageContent string, attachmentsCount int, sentAt time.Time, isReopened bool)
+	CancelPendingAgentReplies(ticketID primitive.ObjectID)
 	StartWorker(ctx context.Context)
 }
 
@@ -141,62 +144,66 @@ func (s *emailService) ValidateEmail(raw string) (string, error) {
 	return normalized, nil
 }
 
-func (s *emailService) NotifyTicketCreated(ticketID, actorID primitive.ObjectID, recipient, title string, createdAt time.Time) {
+func (s *emailService) SendVerificationCode(recipient, userName, code string, expiresMinutes int) error {
+	if !s.isConfigured() {
+		return errors.New("el servicio de correo no está configurado en el servidor")
+	}
+
 	validEmail, err := ValidateEmailFormat(recipient)
 	if err != nil {
-		return
+		return err
 	}
 
-	subject, htmlBody, textBody, err := renderTicketCreatedEmail(TicketCreatedEmailData{
-		TicketID:  ticketID.Hex(),
-		ShortCode: ShortTicketCode(ticketID.Hex()),
-		Title:     title,
-		CreatedAt: FormatArgentinaTime(createdAt),
-		PortalURL: s.cfg.PublicURL,
+	subject, htmlBody, textBody, err := renderVerificationCodeEmail(VerificationCodeEmailData{
+		UserName:       userName,
+		Code:           code,
+		ExpiresMinutes: expiresMinutes,
+		PortalURL:      s.cfg.PublicURL,
 	})
 	if err != nil {
-		log.Printf("Error renderizando plantilla de creación para ticket %s: %v", ticketID.Hex(), err)
-		return
+		return fmt.Errorf("error generando el correo de verificación: %w", err)
 	}
 
-	s.enqueueAndDispatch(&models.EmailNotification{
-		IdempotencyKey: fmt.Sprintf("%s:%s", models.EmailEventTicketCreated, ticketID.Hex()),
-		TicketID:       ticketID,
-		EventType:      models.EmailEventTicketCreated,
-		Recipient:      validEmail,
-		Subject:        subject,
-		HTMLBody:       htmlBody,
-		TextBody:       textBody,
-	}, actorID)
+	if err := s.sendSMTP(validEmail, subject, htmlBody, textBody); err != nil {
+		log.Printf("Error enviando código OTP a %s: %v", validEmail, err)
+		return errors.New("no se pudo enviar el correo de verificación. Revisá la dirección e intentá nuevamente")
+	}
+
+	return nil
 }
 
-func (s *emailService) NotifyAgentReply(ticketID, messageID, agentID primitive.ObjectID, recipient, title, agentName, replyContent string, attachmentsCount int, repliedAt time.Time) {
+func (s *emailService) NotifyTicketAssigned(ticketID, agentID primitive.ObjectID, recipient, title, institution, priority, agentName string, assignedAt time.Time) {
 	validEmail, err := ValidateEmailFormat(recipient)
 	if err != nil {
 		return
 	}
 
-	subject, htmlBody, textBody, err := renderAgentReplyEmail(AgentReplyEmailData{
-		TicketID:         ticketID.Hex(),
-		ShortCode:        ShortTicketCode(ticketID.Hex()),
-		Title:            title,
-		AgentName:        agentName,
-		ReplyContent:     replyContent,
-		AttachmentsCount: attachmentsCount,
-		RepliedAt:        FormatArgentinaTime(repliedAt),
-		PortalURL:        s.cfg.PublicURL,
+	if agentName == "" {
+		agentName = "Agente de Soporte HSI"
+	}
+
+	subject, htmlBody, textBody, err := renderTicketAssignedEmail(TicketAssignedEmailData{
+		TicketID:    ticketID.Hex(),
+		ShortCode:   ShortTicketCode(ticketID.Hex()),
+		Title:       title,
+		Institution: institution,
+		Priority:    priority,
+		AgentName:   agentName,
+		AssignedAt:  FormatArgentinaTime(assignedAt),
+		PortalURL:   s.cfg.PublicURL,
 	})
 	if err != nil {
-		log.Printf("Error renderizando plantilla de respuesta para mensaje %s: %v", messageID.Hex(), err)
+		log.Printf("Error renderizando plantilla de asignación para ticket %s: %v", ticketID.Hex(), err)
 		return
 	}
 
-	msgID := messageID
+	targetAgent := agentID
 	s.enqueueAndDispatch(&models.EmailNotification{
-		IdempotencyKey: fmt.Sprintf("%s:%s", models.EmailEventAgentReply, messageID.Hex()),
+		IdempotencyKey: fmt.Sprintf("%s:%s", models.EmailEventTicketAssigned, ticketID.Hex()),
 		TicketID:       ticketID,
-		MessageID:      &msgID,
-		EventType:      models.EmailEventAgentReply,
+		EventType:      models.EmailEventTicketAssigned,
+		RecipientRole:  models.EmailRecipientRoleUser,
+		TargetAgentID:  &targetAgent,
 		Recipient:      validEmail,
 		Subject:        subject,
 		HTMLBody:       htmlBody,
@@ -204,7 +211,46 @@ func (s *emailService) NotifyAgentReply(ticketID, messageID, agentID primitive.O
 	}, agentID)
 }
 
-func (s *emailService) NotifyTicketResolved(ticketID, actorID primitive.ObjectID, recipient, title string, tags []string, resolverName string, createdAt, resolvedAt time.Time) {
+func (s *emailService) NotifyTicketTransferred(ticketID, actorID, toAgentID primitive.ObjectID, recipient, title, fromAgentName, toAgentName, reason string, transferredAt time.Time) {
+	validEmail, err := ValidateEmailFormat(recipient)
+	if err != nil {
+		return
+	}
+
+	if toAgentName == "" {
+		toAgentName = "Agente de Soporte HSI"
+	}
+
+	subject, htmlBody, textBody, err := renderTicketTransferredEmail(TicketTransferredEmailData{
+		TicketID:      ticketID.Hex(),
+		ShortCode:     ShortTicketCode(ticketID.Hex()),
+		Title:         title,
+		FromAgentName: fromAgentName,
+		ToAgentName:   toAgentName,
+		Reason:        strings.TrimSpace(reason),
+		TransferredAt: FormatArgentinaTime(transferredAt),
+		PortalURL:     s.cfg.PublicURL,
+	})
+	if err != nil {
+		log.Printf("Error renderizando plantilla de transferencia para ticket %s: %v", ticketID.Hex(), err)
+		return
+	}
+
+	targetAgent := toAgentID
+	s.enqueueAndDispatch(&models.EmailNotification{
+		IdempotencyKey: fmt.Sprintf("%s:%s:%s:%d", models.EmailEventTicketTransferred, ticketID.Hex(), toAgentID.Hex(), transferredAt.UTC().UnixMilli()),
+		TicketID:       ticketID,
+		EventType:      models.EmailEventTicketTransferred,
+		RecipientRole:  models.EmailRecipientRoleUser,
+		TargetAgentID:  &targetAgent,
+		Recipient:      validEmail,
+		Subject:        subject,
+		HTMLBody:       htmlBody,
+		TextBody:       textBody,
+	}, actorID)
+}
+
+func (s *emailService) NotifyTicketResolved(ticketID, actorID primitive.ObjectID, recipient, title string, tags []string, resolverName, resolutionText string, resolutionAttachments int, createdAt, resolvedAt time.Time) {
 	validEmail, err := ValidateEmailFormat(recipient)
 	if err != nil {
 		return
@@ -219,14 +265,16 @@ func (s *emailService) NotifyTicketResolved(ticketID, actorID primitive.ObjectID
 	}
 
 	subject, htmlBody, textBody, err := renderTicketResolvedEmail(TicketResolvedEmailData{
-		TicketID:       ticketID.Hex(),
-		ShortCode:      ShortTicketCode(ticketID.Hex()),
-		Title:          title,
-		TagsText:       strings.Join(tags, ", "),
-		ResolverName:   resolverName,
-		ResolutionTime: FormatResolutionDuration(duration),
-		ResolvedAt:     FormatArgentinaTime(resolvedAt),
-		PortalURL:      s.cfg.PublicURL,
+		TicketID:                   ticketID.Hex(),
+		ShortCode:                  ShortTicketCode(ticketID.Hex()),
+		Title:                      title,
+		TagsText:                   strings.Join(tags, ", "),
+		ResolverName:               resolverName,
+		ResolutionTime:             FormatResolutionDuration(duration),
+		ResolutionSummary:          resolutionText,
+		ResolutionAttachmentsCount: resolutionAttachments,
+		ResolvedAt:                 FormatArgentinaTime(resolvedAt),
+		PortalURL:                  s.cfg.PublicURL,
 	})
 	if err != nil {
 		log.Printf("Error renderizando plantilla de resolución para ticket %s: %v", ticketID.Hex(), err)
@@ -237,11 +285,71 @@ func (s *emailService) NotifyTicketResolved(ticketID, actorID primitive.ObjectID
 		IdempotencyKey: fmt.Sprintf("%s:%s:%d", models.EmailEventTicketResolved, ticketID.Hex(), resolvedAt.UTC().Unix()),
 		TicketID:       ticketID,
 		EventType:      models.EmailEventTicketResolved,
+		RecipientRole:  models.EmailRecipientRoleUser,
 		Recipient:      validEmail,
 		Subject:        subject,
 		HTMLBody:       htmlBody,
 		TextBody:       textBody,
 	}, actorID)
+}
+
+func (s *emailService) NotifyAgentPendingReply(ticketID, messageID, agentID primitive.ObjectID, recipient, title, userName, messageContent string, attachmentsCount int, sentAt time.Time, isReopened bool) {
+	validEmail, err := ValidateEmailFormat(recipient)
+	if err != nil {
+		return
+	}
+
+	if userName == "" {
+		userName = "Usuario HSI"
+	}
+
+	subject, htmlBody, textBody, err := renderAgentPendingReplyEmail(AgentPendingReplyEmailData{
+		TicketID:         ticketID.Hex(),
+		ShortCode:        ShortTicketCode(ticketID.Hex()),
+		Title:            title,
+		UserName:         userName,
+		MessageContent:   messageContent,
+		AttachmentsCount: attachmentsCount,
+		SentAt:           FormatArgentinaTime(sentAt),
+		IsReopened:       isReopened,
+		PortalURL:        s.cfg.PublicURL,
+	})
+	if err != nil {
+		log.Printf("Error renderizando plantilla de pendiente para agente en ticket %s: %v", ticketID.Hex(), err)
+		return
+	}
+
+	eventType := models.EmailEventAgentPendingReply
+	idempotencyKey := fmt.Sprintf("%s:%s:%s", models.EmailEventAgentPendingReply, messageID.Hex(), agentID.Hex())
+	if isReopened {
+		eventType = models.EmailEventTicketReopened
+		idempotencyKey = fmt.Sprintf("%s:%s:%s:%s", models.EmailEventTicketReopened, ticketID.Hex(), messageID.Hex(), agentID.Hex())
+	}
+
+	msgID := messageID
+	targetAgent := agentID
+	s.enqueueAndDispatch(&models.EmailNotification{
+		IdempotencyKey: idempotencyKey,
+		TicketID:       ticketID,
+		MessageID:      &msgID,
+		EventType:      eventType,
+		RecipientRole:  models.EmailRecipientRoleAgent,
+		TargetAgentID:  &targetAgent,
+		Recipient:      validEmail,
+		Subject:        subject,
+		HTMLBody:       htmlBody,
+		TextBody:       textBody,
+	}, agentID)
+}
+
+func (s *emailService) CancelPendingAgentReplies(ticketID primitive.ObjectID) {
+	if s.repo == nil {
+		return
+	}
+	_ = s.repo.CancelPendingByTicketAndEvents(ticketID, []string{
+		models.EmailEventAgentPendingReply,
+		models.EmailEventTicketReopened,
+	})
 }
 
 func (s *emailService) StartWorker(ctx context.Context) {
@@ -256,7 +364,6 @@ func (s *emailService) StartWorker(ctx context.Context) {
 		ticker := time.NewTicker(emailWorkerInterval)
 		defer ticker.Stop()
 
-		// Primer barrido rápido para reintentar pendientes tras reinicio
 		select {
 		case <-time.After(10 * time.Second):
 			s.processDuePending()

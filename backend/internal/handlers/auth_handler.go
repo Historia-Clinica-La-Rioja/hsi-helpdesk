@@ -126,10 +126,13 @@ func respondAuthSuccess(c *gin.Context, user *models.User, token string) {
 	c.JSON(http.StatusOK, gin.H{
 		"status": "success",
 		"data": gin.H{
-			"token":      token,
-			"first_name": user.FirstName,
-			"last_name":  user.LastName,
-			"username":   user.Username,
+			"token":               token,
+			"first_name":          user.FirstName,
+			"last_name":           user.LastName,
+			"username":            user.Username,
+			"email":               user.Email,
+			"email_verified":      user.EmailVerified,
+			"should_prompt_email": user.ShouldPromptEmail(),
 		},
 	})
 }

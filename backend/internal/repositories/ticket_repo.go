@@ -123,20 +123,24 @@ func (r *ticketRepository) Update(ticket *models.DBTicket) error {
 
 	filter := bson.M{"_id": ticket.ID}
 	update := bson.M{"$set": bson.M{
-		"body":               ticket.Body,
-		"priority_id":        ticket.PriorityID,
-		"state_id":           ticket.StateID,
-		"updated_at":         ticket.UpdatedAt,
-		"edit_count":         ticket.EditCount,
-		"assigned_to":        ticket.AssignedTo,
-		"closed_at":          ticket.ClosedAt,
-		"resolved_at":        ticket.ResolvedAt,
-		"reopened_at":        ticket.ReopenedAt,
-		"transfer_reason":    ticket.TransferReason,
-		"close_requested":    ticket.CloseRequested,
-		"close_requested_by": ticket.CloseRequestedBy,
-		"close_rejected_at":  ticket.CloseRejectedAt,
-		"resolved_by":        ticket.ResolvedBy,
+		"body":                     ticket.Body,
+		"priority_id":              ticket.PriorityID,
+		"state_id":                 ticket.StateID,
+		"updated_at":               ticket.UpdatedAt,
+		"edit_count":               ticket.EditCount,
+		"assigned_to":              ticket.AssignedTo,
+		"closed_at":                ticket.ClosedAt,
+		"resolved_at":              ticket.ResolvedAt,
+		"reopened_at":              ticket.ReopenedAt,
+		"transfer_reason":          ticket.TransferReason,
+		"close_requested":          ticket.CloseRequested,
+		"close_requested_by":       ticket.CloseRequestedBy,
+		"close_rejected_at":        ticket.CloseRejectedAt,
+		"resolved_by":              ticket.ResolvedBy,
+		"first_assigned_at":        ticket.FirstAssignedAt,
+		"pending_agent_reply":      ticket.PendingAgentReply,
+		"last_user_message_id":     ticket.LastUserMessageID,
+		"last_notified_message_id": ticket.LastNotifiedMessageID,
 	}}
 
 	_, err := r.ticketsCol.UpdateOne(ctx, filter, update)

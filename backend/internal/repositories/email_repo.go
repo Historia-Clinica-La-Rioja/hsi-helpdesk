@@ -18,6 +18,7 @@ type EmailRepository interface {
 	FindPendingDue(limit int64) ([]models.EmailNotification, error)
 	MarkSent(id primitive.ObjectID, sentAt time.Time) error
 	MarkAttemptFailed(id primitive.ObjectID, attempts, maxAttempts int, nextRetryAt time.Time, errMsg string) error
+	CancelPendingByTicketAndEvents(ticketID primitive.ObjectID, eventTypes []string) error
 }
 
 type emailRepository struct {
@@ -41,6 +42,9 @@ func (r *emailRepository) EnsureIndexes(ctx context.Context) {
 		},
 		{
 			Keys: bson.D{{Key: "status", Value: 1}, {Key: "next_retry_at", Value: 1}},
+		},
+		{
+			Keys: bson.D{{Key: "ticket_id", Value: 1}, {Key: "event_type", Value: 1}, {Key: "status", Value: 1}},
 		},
 		{
 			Keys: bson.D{{Key: "ticket_id", Value: 1}, {Key: "created_at", Value: -1}},
@@ -131,12 +135,36 @@ func (r *emailRepository) MarkAttemptFailed(id primitive.ObjectID, attempts, max
 		nextStatus = models.EmailStatusFailed
 	}
 
-	_, err := r.col.UpdateOne(ctx, bson.M{"_id": id}, bson.M{
+	_, err := r.col.UpdateOne(ctx, bson.M{
+		"_id":    id,
+		"status": models.EmailStatusPending,
+	}, bson.M{
 		"$set": bson.M{
 			"status":        nextStatus,
 			"attempts":      attempts,
 			"next_retry_at": nextRetryAt.UTC(),
 			"last_error":    errMsg,
+		},
+	})
+	return err
+}
+
+func (r *emailRepository) CancelPendingByTicketAndEvents(ticketID primitive.ObjectID, eventTypes []string) error {
+	if len(eventTypes) == 0 {
+		return nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	_, err := r.col.UpdateMany(ctx, bson.M{
+		"ticket_id":  ticketID,
+		"event_type": bson.M{"$in": eventTypes},
+		"status":     models.EmailStatusPending,
+	}, bson.M{
+		"$set": bson.M{
+			"status":     models.EmailStatusCancelled,
+			"last_error": "Cancelado automáticamente por cambio de estado o responsable",
 		},
 	})
 	return err

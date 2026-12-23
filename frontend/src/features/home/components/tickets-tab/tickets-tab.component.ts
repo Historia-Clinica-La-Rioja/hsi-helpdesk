@@ -44,6 +44,9 @@ const PRIORITY_WEIGHTS: Record<string, number> = {
   Baja: 1
 };
 
+const STRICT_EMAIL_REGEX =
+  /^[a-zA-Z0-9_%+-]+(?:\.[a-zA-Z0-9_%+-]+)*@[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*\.[a-zA-Z]{2,63}$/;
+
 const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
 const ALLOWED_UPLOAD_EXTS = new Set([
   'jpg', 'jpeg', 'png', 'webp', 'gif',
@@ -112,17 +115,31 @@ const ALLOWED_UPLOAD_EXTS = new Set([
                 </div>
 
                 <div class="form-group">
-                  <label>Email institucional *</label>
+                  <label>Email de contacto *</label>
                   <div class="input-container">
                     <span class="material-icons input-icon">email</span>
                     <input
                       type="email"
                       formControlName="email"
-                      placeholder="usuario@salud.larioja.gob.ar"
+                      maxlength="254"
+                      placeholder="Ej: usuario@dominio.com"
+                      (blur)="onEmailBlur()"
                     />
                   </div>
                   @if (showError('email')) {
-                    <span class="error-text">Email inválido u obligatorio</span>
+                    <span class="error-text">
+                      @if (ticketForm.get('email')?.hasError('required')) {
+                        El correo electrónico es obligatorio
+                      } @else if (ticketForm.get('email')?.hasError('maxlength')) {
+                        El correo electrónico supera la longitud máxima permitida
+                      } @else {
+                        Ingresá un correo válido con dominio completo (ej: nombre&#64;dominio.com)
+                      }
+                    </span>
+                  } @else {
+                    <span class="field-hint">
+                      Recibirás avisos en este correo cuando tu ticket sea asignado, transferido o resuelto.
+                    </span>
                   }
                 </div>
 
@@ -253,6 +270,13 @@ const ALLOWED_UPLOAD_EXTS = new Set([
             </div>
 
             <div class="separator"></div>
+
+            @if (submitError(); as errMsg) {
+              <div class="submit-error-banner" role="alert">
+                <span class="material-icons">error_outline</span>
+                <span>{{ errMsg }}</span>
+              </div>
+            }
 
             <div class="form-actions">
               <button
@@ -634,6 +658,12 @@ const ALLOWED_UPLOAD_EXTS = new Set([
                     <span class="info-label">Institución</span>
                     <span class="info-value">{{ ticket.institution }}</span>
                   </div>
+                  @if (ticket.contact_email) {
+                    <div class="info-block">
+                      <span class="info-label">Correo de contacto</span>
+                      <span class="info-value">{{ ticket.contact_email }}</span>
+                    </div>
+                  }
                   <div class="info-block">
                     <span class="info-label">Prioridad</span>
                     @if (!isUserRole()) {
@@ -1058,7 +1088,7 @@ const ALLOWED_UPLOAD_EXTS = new Set([
             <span class="material-icons success-icon">check_circle</span>
             <h4>Ticket creado correctamente</h4>
             <p class="clarification-text">
-              Es posible editar un ticket solo una vez, antes de que un agente responda. Luego de que se inicie la conversación con el agente, el contenido del mismo no podrá ser modificado.
+              Recibirás avisos en tu correo electrónico cuando un agente tome tu solicitud, si es derivada o cuando sea resuelta. Recordá que podés editar el ticket solo una vez antes de que un agente responda.
             </p>
             <div class="success-actions">
               <button class="accept-btn" (click)="showCreateSuccess.set(false)">Entendido</button>
@@ -1118,6 +1148,33 @@ const ALLOWED_UPLOAD_EXTS = new Set([
     .icon-md { font-size: 16px; vertical-align: middle; }
     .hidden-file-input { display: none; }
     .tag-error { display: block; margin-top: 4px; }
+
+    .field-hint {
+      font-family: var(--font-body);
+      font-size: 11px;
+      color: var(--color-text-muted);
+      margin-top: -4px;
+    }
+
+    .submit-error-banner {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      background-color: #fef2f2;
+      border: 1px solid #fecaca;
+      color: #b91c1c;
+      border-radius: 8px;
+      padding: 10px 14px;
+      margin-bottom: 16px;
+      font-family: var(--font-body);
+      font-size: 13px;
+      font-weight: 500;
+    }
+
+    .submit-error-banner .material-icons {
+      font-size: 18px;
+      flex-shrink: 0;
+    }
 
     .upload-error-text {
       color: #dc2626;
@@ -1234,12 +1291,12 @@ const ALLOWED_UPLOAD_EXTS = new Set([
       max-width: 100%;
     }
 
-    // .attachments-retention-banner .banner-icon {
-    //   font-size: 20px;
-    //   color: #d97706;
-    //   flex-shrink: 0;
-    //   margin-top: 1px;
-    // }
+    /* .attachments-retention-banner .banner-icon {
+      font-size: 20px;
+      color: #d97706;
+      flex-shrink: 0;
+      margin-top: 1px;
+    } */
 
     .attachments-retention-banner p {
       margin: 0;
@@ -2503,6 +2560,7 @@ export class TicketsTabComponent implements OnInit {
   // Catalogs & form state
   ticketForm!: FormGroup;
   isSubmitting = signal(false);
+  submitError = signal<string | null>(null);
   isDragOver = signal(false);
   isUploadingFiles = signal(false);
   uploadError = signal<string | null>(null);
@@ -2911,6 +2969,15 @@ export class TicketsTabComponent implements OnInit {
     return !!(control && control.invalid && (control.dirty || control.touched));
   }
 
+  onEmailBlur(): void {
+    const ctrl = this.ticketForm.get('email');
+    if (!ctrl) return;
+    const cleaned = (ctrl.value || '').trim().toLowerCase();
+    if (cleaned !== ctrl.value) {
+      ctrl.setValue(cleaned);
+    }
+  }
+
   onInstitutionInput(event: Event): void {
     this.institutionQuery.set((event.target as HTMLInputElement).value);
   }
@@ -3019,6 +3086,9 @@ export class TicketsTabComponent implements OnInit {
 
   onSubmit(event: Event): void {
     event.preventDefault();
+    this.onEmailBlur();
+    this.ticketForm.markAllAsTouched();
+
     if (
       this.isUploadingFiles() ||
       this.ticketForm.invalid ||
@@ -3029,6 +3099,7 @@ export class TicketsTabComponent implements OnInit {
     }
 
     this.isSubmitting.set(true);
+    this.submitError.set(null);
     const { email, institution, title, description } = this.ticketForm.value;
 
     this.ticketService
@@ -3041,9 +3112,11 @@ export class TicketsTabComponent implements OnInit {
           this.setViewMode('list');
           this.showCreateSuccess.set(true);
         },
-        error: () => {
+        error: err => {
           this.isSubmitting.set(false);
-          this.setViewMode('list');
+          this.submitError.set(
+            err?.error?.error || 'No se pudo crear el ticket. Revisá los datos e intentá nuevamente.'
+          );
         }
       });
   }
@@ -3532,7 +3605,7 @@ export class TicketsTabComponent implements OnInit {
   private initForm(): void {
     this.ticketForm = this.fb.group({
       title: ['', [Validators.required, Validators.maxLength(100)]],
-      email: ['', [Validators.required, Validators.email]],
+      email: ['', [Validators.required, Validators.maxLength(254), Validators.pattern(STRICT_EMAIL_REGEX)]],
       institution: ['', Validators.required],
       description: ['', Validators.required]
     });
@@ -3544,6 +3617,7 @@ export class TicketsTabComponent implements OnInit {
     this.selectedTags.set([]);
     this.attachments.set([]);
     this.uploadError.set(null);
+    this.submitError.set(null);
     this.selectedPriority.set('Media');
   }
 

@@ -29,13 +29,14 @@ const (
 )
 
 type appHandlers struct {
-	ticket      *handlers.TicketHandler
-	auth        *handlers.AuthHandler
-	institution *handlers.InstitutionHandler
-	priority    *handlers.PriorityHandler
-	faq         *handlers.FaqHandler
-	chatbot     *handlers.ChatbotHandler
-	attachment  *handlers.AttachmentHandler
+	ticket       *handlers.TicketHandler
+	auth         *handlers.AuthHandler
+	accountEmail *handlers.AccountEmailHandler
+	institution  *handlers.InstitutionHandler
+	priority     *handlers.PriorityHandler
+	faq          *handlers.FaqHandler
+	chatbot      *handlers.ChatbotHandler
+	attachment   *handlers.AttachmentHandler
 }
 
 func main() {
@@ -50,8 +51,11 @@ func main() {
 	priorityRepo := repositories.NewPriorityRepository(db)
 	faqRepo := repositories.NewFaqRepository(db)
 	emailRepo := repositories.NewEmailRepository(db)
+	emailVerifRepo := repositories.NewEmailVerificationRepository(db)
 
+	userRepo.EnsureIndexes(context.Background())
 	emailRepo.EnsureIndexes(context.Background())
+	emailVerifRepo.EnsureIndexes(context.Background())
 
 	emailSvc := services.NewEmailService(services.EmailConfig{
 		Enabled:   cfg.EmailEnabled,
@@ -74,14 +78,17 @@ func main() {
 		})
 	})
 
+	accountEmailSvc := services.NewAccountEmailService(userRepo, emailVerifRepo, emailSvc)
+
 	h := appHandlers{
-		ticket:      handlers.NewTicketHandler(services.NewTicketService(ticketRepo, emailSvc)),
-		auth:        handlers.NewAuthHandler(services.NewAuthService(userRepo, cfg.HsiApiUrl)),
-		institution: handlers.NewInstitutionHandler(institutionRepo),
-		priority:    handlers.NewPriorityHandler(priorityRepo),
-		faq:         handlers.NewFaqHandler(faqRepo),
-		chatbot:     handlers.NewChatbotHandler(faqRepo),
-		attachment:  handlers.NewAttachmentHandler(db, os.Getenv("UPLOAD_DIR")),
+		ticket:       handlers.NewTicketHandler(services.NewTicketService(ticketRepo, emailSvc)),
+		auth:         handlers.NewAuthHandler(services.NewAuthService(userRepo, cfg.HsiApiUrl)),
+		accountEmail: handlers.NewAccountEmailHandler(accountEmailSvc),
+		institution:  handlers.NewInstitutionHandler(institutionRepo),
+		priority:     handlers.NewPriorityHandler(priorityRepo),
+		faq:          handlers.NewFaqHandler(faqRepo),
+		chatbot:      handlers.NewChatbotHandler(faqRepo),
+		attachment:   handlers.NewAttachmentHandler(db, os.Getenv("UPLOAD_DIR")),
 	}
 
 	router := setupRouter(h)
@@ -148,6 +155,14 @@ func setupRouter(h appHandlers) *gin.Engine {
 		protected := api.Group("")
 		protected.Use(middleware.AuthMiddleware())
 		{
+			accountEmail := protected.Group("/account/email")
+			{
+				accountEmail.GET("/status", h.accountEmail.GetStatus)
+				accountEmail.POST("/request-code", h.accountEmail.RequestCode)
+				accountEmail.POST("/verify", h.accountEmail.VerifyCode)
+				accountEmail.POST("/dismiss", h.accountEmail.DismissPrompt)
+			}
+
 			protected.GET("/institutions", h.institution.GetInstitutions)
 			protected.GET("/priorities", h.priority.GetPriorities)
 			protected.GET("/agents", h.ticket.GetAgents)

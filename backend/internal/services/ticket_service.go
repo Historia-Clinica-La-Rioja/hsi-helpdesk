@@ -3,6 +3,7 @@ package services
 import (
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"sync"
 	"time"
@@ -93,19 +94,12 @@ func (s *ticketService) CreateTicket(createdBy primitive.ObjectID, req *models.A
 		return nil, errors.New("el ticket debe tener entre 1 y 5 etiquetas")
 	}
 
+	user, _ := s.ticketRepo.FindUserByID(createdBy)
 	var contactEmail string
-	if s.emailService != nil {
-		validEmail, err := s.emailService.ValidateEmail(req.ContactEmail)
-		if err != nil {
-			return nil, err
+	if user != nil && user.EmailVerified {
+		if validEmail, err := ValidateEmailFormat(user.Email); err == nil {
+			contactEmail = validEmail
 		}
-		contactEmail = validEmail
-	} else if strings.TrimSpace(req.ContactEmail) != "" {
-		validEmail, err := ValidateEmailFormat(req.ContactEmail)
-		if err != nil {
-			return nil, err
-		}
-		contactEmail = validEmail
 	}
 
 	inst, err := s.ticketRepo.FindOrCreateInstitutionByName(req.Institution)
@@ -155,7 +149,6 @@ func (s *ticketService) CreateTicket(createdBy primitive.ObjectID, req *models.A
 		return nil, err
 	}
 
-	user, _ := s.ticketRepo.FindUserByID(createdBy)
 	fullName := formatUserDisplayName(user, "Usuario HSI", false)
 	username := createdBy.Hex()
 	if user != nil && user.Username != "" {
@@ -163,10 +156,6 @@ func (s *ticketService) CreateTicket(createdBy primitive.ObjectID, req *models.A
 	}
 
 	s.recordAuditAsync(dbTicket.ID, createdBy, fmt.Sprintf("Usuario %s creó el ticket desde %s", fullName, inst.Name))
-
-	if s.emailService != nil && contactEmail != "" {
-		s.emailService.NotifyTicketCreated(dbTicket.ID, createdBy, contactEmail, dbTicket.Title, dbTicket.CreatedAt)
-	}
 
 	tagMap := s.getTagMap()
 	resolvedTags := make([]string, 0, len(dbTicket.Tags))
@@ -354,11 +343,20 @@ func (s *ticketService) AddMessage(userObjectID primitive.ObjectID, role string,
 	fullName := formatUserDisplayName(user, "Usuario", false)
 
 	status := StateIDToName[dbT.StateID]
+	wasUnassigned := dbT.AssignedTo == nil
+	wasResolved := status == "resuelto" || status == "cerrado"
+	wasPending := dbT.PendingAgentReply
 	now := time.Now().UTC().Truncate(time.Millisecond)
-	var stateChangeAudit string
+	msgID := primitive.NewObjectID()
+
+	var (
+		stateChangeAudit   string
+		shouldNotifyAssign bool
+		shouldNotifyAgent  bool
+	)
 
 	if isSupportRole(roleLower) {
-		if status == "resuelto" || status == "cerrado" {
+		if wasResolved {
 			dbT.StateID = StateNameToID["reabierto"]
 			if dbT.AssignedTo == nil {
 				dbT.AssignedTo = &userObjectID
@@ -381,11 +379,20 @@ func (s *ticketService) AddMessage(userObjectID primitive.ObjectID, role string,
 			dbT.StateID = StateNameToID["en_progreso"]
 			stateChangeAudit = fmt.Sprintf("Agente %s respondió al ticket reabierto. Estado cambiado a En progreso.", fullName)
 		}
+
+		// Al responder el agente, el ticket deja de estar pendiente de respuesta
+		dbT.PendingAgentReply = false
+
+		if wasUnassigned && dbT.AssignedTo != nil && dbT.FirstAssignedAt == nil {
+			assignedAt := now
+			dbT.FirstAssignedAt = &assignedAt
+			shouldNotifyAssign = true
+		}
 	} else if roleLower == "user" {
 		// Si el usuario envía una respuesta luego de rechazar una solicitud de cierre, el timer queda obsoleto
 		dbT.CloseRejectedAt = nil
 
-		if status == "resuelto" || status == "cerrado" {
+		if wasResolved {
 			dbT.StateID = StateNameToID["reabierto"]
 			dbT.ReopenedAt = &now
 			dbT.ResolvedAt = nil
@@ -393,6 +400,17 @@ func (s *ticketService) AddMessage(userObjectID primitive.ObjectID, role string,
 			dbT.CloseRequested = false
 			dbT.CloseRequestedBy = nil
 			stateChangeAudit = fmt.Sprintf("Usuario %s reabrió el ticket.", fullName)
+		}
+
+		dbT.PendingAgentReply = true
+		dbT.LastUserMessageID = &msgID
+
+		// Notificar al agente responsable solo en el primer mensaje pendiente (o al reabrir un ticket resuelto)
+		if dbT.AssignedTo != nil && (wasResolved || !wasPending) {
+			if dbT.LastNotifiedMessageID == nil || *dbT.LastNotifiedMessageID != msgID {
+				dbT.LastNotifiedMessageID = &msgID
+				shouldNotifyAgent = true
+			}
 		}
 	}
 
@@ -413,7 +431,7 @@ func (s *ticketService) AddMessage(userObjectID primitive.ObjectID, role string,
 	}
 
 	dbMsg := &models.DBMessage{
-		ID:          primitive.NewObjectID(),
+		ID:          msgID,
 		TicketID:    ticketID,
 		SenderID:    userObjectID.Hex(),
 		Role:        roleLower,
@@ -440,21 +458,30 @@ func (s *ticketService) AddMessage(userObjectID primitive.ObjectID, role string,
 	}
 	s.recordAuditAsync(ticketID, userObjectID, auditDesc)
 
-	// Notificar por correo solo en respuestas públicas de soporte
-	if s.emailService != nil && isSupportRole(roleLower) && !dbMsg.IsInternal {
-		if recipient := s.resolveTicketRecipientEmail(dbT); recipient != "" {
-			agentName := formatUserDisplayName(user, "Agente de Soporte", true)
-			s.emailService.NotifyAgentReply(
-				dbT.ID,
-				dbMsg.ID,
-				userObjectID,
-				recipient,
-				dbT.Title,
-				agentName,
-				dbMsg.Text,
-				len(dbMsg.Attachments),
-				dbMsg.SentAt,
-			)
+	if s.emailService != nil {
+		if isSupportRole(roleLower) && !dbMsg.IsInternal {
+			s.emailService.CancelPendingAgentReplies(dbT.ID)
+			if shouldNotifyAssign && dbT.AssignedTo != nil {
+				s.dispatchTicketAssignedEmail(dbT, *dbT.AssignedTo, formatUserDisplayName(user, "Agente de Soporte", true), now)
+			}
+		} else if roleLower == "user" && shouldNotifyAgent && dbT.AssignedTo != nil {
+			agentEmail, _ := s.resolveAgentRecipientEmail(*dbT.AssignedTo)
+			if agentEmail != "" {
+				s.emailService.NotifyAgentPendingReply(
+					dbT.ID,
+					dbMsg.ID,
+					*dbT.AssignedTo,
+					agentEmail,
+					dbT.Title,
+					fullName,
+					dbMsg.Text,
+					len(dbMsg.Attachments),
+					dbMsg.SentAt,
+					wasResolved,
+				)
+			} else {
+				log.Printf("Agente %s sin correo verificado en UsersHSI; se omitió notificación de pendiente para ticket %s", dbT.AssignedTo.Hex(), dbT.ID.Hex())
+			}
 		}
 	}
 
@@ -595,10 +622,25 @@ func (s *ticketService) AssignTicket(userObjectID primitive.ObjectID, role strin
 		return nil, errors.New("el agente de destino no existe")
 	}
 
+	var prevAssignedID *primitive.ObjectID
+	if dbT.AssignedTo != nil {
+		prev := *dbT.AssignedTo
+		prevAssignedID = &prev
+	}
+
+	now := time.Now()
 	dbT.AssignedTo = &agentObjectID
 	dbT.StateID = StateNameToID["transferido"]
 	dbT.TransferReason = reason
-	dbT.UpdatedAt = time.Now()
+	dbT.UpdatedAt = now
+	dbT.PendingAgentReply = false
+
+	shouldNotifyAssign := false
+	if prevAssignedID == nil && dbT.FirstAssignedAt == nil {
+		assignedAt := now
+		dbT.FirstAssignedAt = &assignedAt
+		shouldNotifyAssign = true
+	}
 
 	if err := s.ticketRepo.Update(dbT); err != nil {
 		return nil, err
@@ -613,7 +655,6 @@ func (s *ticketService) AssignTicket(userObjectID primitive.ObjectID, role strin
 	}
 	s.recordAuditAsync(dbT.ID, userObjectID, desc)
 
-	now := time.Now()
 	_ = s.ticketRepo.InsertMessage(&models.DBMessage{
 		ID:          primitive.NewObjectID(),
 		TicketID:    ticketID,
@@ -633,6 +674,30 @@ func (s *ticketService) AssignTicket(userObjectID primitive.ObjectID, role strin
 		Attachments: []string{},
 		SentAt:      now.Add(time.Second),
 	})
+
+	if s.emailService != nil {
+		// Cancelar posibles reintentos de avisos pendientes dirigidos al agente anterior
+		s.emailService.CancelPendingAgentReplies(dbT.ID)
+
+		if shouldNotifyAssign {
+			s.dispatchTicketAssignedEmail(dbT, agentObjectID, formattedAgentName, now)
+		} else if prevAssignedID != nil {
+			if recipient := s.resolveTicketRecipientEmail(dbT); recipient != "" {
+				fromAgentName := s.resolveUserDisplayName(*prevAssignedID, fullName, true)
+				s.emailService.NotifyTicketTransferred(
+					dbT.ID,
+					userObjectID,
+					agentObjectID,
+					recipient,
+					dbT.Title,
+					fromAgentName,
+					formattedAgentName,
+					reason,
+					now,
+				)
+			}
+		}
+	}
 
 	return s.buildFullAPITicket(dbT), nil
 }
@@ -749,6 +814,7 @@ func (s *ticketService) ConfirmClose(userObjectID primitive.ObjectID, role strin
 	dbT.CloseRequested = false
 	dbT.CloseRequestedBy = nil
 	dbT.CloseRejectedAt = nil
+	dbT.PendingAgentReply = false
 	dbT.UpdatedAt = now
 
 	if err := s.ticketRepo.Update(dbT); err != nil {
@@ -770,25 +836,33 @@ func (s *ticketService) ConfirmClose(userObjectID primitive.ObjectID, role strin
 
 	apiTicket := s.buildFullAPITicket(dbT)
 
-	if s.emailService != nil && dbT.ResolvedAt != nil {
-		if recipient := s.resolveTicketRecipientEmail(dbT); recipient != "" {
-			resolverName := "Equipo de Soporte HSI"
-			if dbT.ResolvedBy != nil {
-				resolverName = s.resolveUserDisplayName(*dbT.ResolvedBy, resolverName, true)
-			} else if apiTicket.AgentName != "" {
-				resolverName = apiTicket.AgentName
-			}
+	if s.emailService != nil {
+		s.emailService.CancelPendingAgentReplies(dbT.ID)
 
-			s.emailService.NotifyTicketResolved(
-				dbT.ID,
-				userObjectID,
-				recipient,
-				dbT.Title,
-				apiTicket.Tags,
-				resolverName,
-				dbT.CreatedAt,
-				*dbT.ResolvedAt,
-			)
+		if dbT.ResolvedAt != nil {
+			if recipient := s.resolveTicketRecipientEmail(dbT); recipient != "" {
+				resolverName := "Equipo de Soporte HSI"
+				if dbT.ResolvedBy != nil {
+					resolverName = s.resolveUserDisplayName(*dbT.ResolvedBy, resolverName, true)
+				} else if apiTicket.AgentName != "" {
+					resolverName = apiTicket.AgentName
+				}
+
+				resolutionText, resolutionAttachments := s.findLastAgentResolution(dbT.ID)
+
+				s.emailService.NotifyTicketResolved(
+					dbT.ID,
+					userObjectID,
+					recipient,
+					dbT.Title,
+					apiTicket.Tags,
+					resolverName,
+					resolutionText,
+					resolutionAttachments,
+					dbT.CreatedAt,
+					*dbT.ResolvedAt,
+				)
+			}
 		}
 	}
 
@@ -871,12 +945,22 @@ func (s *ticketService) ChangeTicketPriority(userObjectID primitive.ObjectID, ro
 		return nil, errors.New("solo el agente asignado a este ticket puede modificar su prioridad")
 	}
 
+	now := time.Now()
+	wasUnassigned := dbT.AssignedTo == nil
 	alreadyAssigned := dbT.AssignedTo != nil && *dbT.AssignedTo == userObjectID
+
 	dbT.PriorityID = prioID
 	if !alreadyAssigned {
 		dbT.AssignedTo = &userObjectID
 	}
-	dbT.UpdatedAt = time.Now()
+
+	shouldNotifyAssign := false
+	if wasUnassigned && dbT.AssignedTo != nil && dbT.FirstAssignedAt == nil {
+		assignedAt := now
+		dbT.FirstAssignedAt = &assignedAt
+		shouldNotifyAssign = true
+	}
+	dbT.UpdatedAt = now
 
 	if err := s.ticketRepo.Update(dbT); err != nil {
 		return nil, err
@@ -899,27 +983,101 @@ func (s *ticketService) ChangeTicketPriority(userObjectID primitive.ObjectID, ro
 		Role:        "system",
 		Text:        msgText,
 		Attachments: []string{},
-		SentAt:      time.Now(),
+		SentAt:      now,
 	})
+
+	if s.emailService != nil && shouldNotifyAssign && dbT.AssignedTo != nil {
+		s.dispatchTicketAssignedEmail(dbT, *dbT.AssignedTo, fullName, now)
+	}
 
 	return s.buildFullAPITicket(dbT), nil
 }
 
 // --- Helpers internos ---
 
+func (s *ticketService) dispatchTicketAssignedEmail(dbT *models.DBTicket, agentID primitive.ObjectID, agentName string, assignedAt time.Time) {
+	if s.emailService == nil || dbT == nil {
+		return
+	}
+	recipient := s.resolveTicketRecipientEmail(dbT)
+	if recipient == "" {
+		return
+	}
+
+	instName := ""
+	if inst, err := s.ticketRepo.FindInstitutionByID(dbT.Institution); err == nil && inst != nil {
+		instName = inst.Name
+	}
+
+	priorityName := "Media"
+	if name, ok := PriorityIDToName[dbT.PriorityID]; ok {
+		priorityName = name
+	} else if dbPrio, err := s.ticketRepo.FindPriorityByID(dbT.PriorityID); err == nil && dbPrio != nil {
+		priorityName = dbPrio.Name
+	}
+
+	s.emailService.NotifyTicketAssigned(
+		dbT.ID,
+		agentID,
+		recipient,
+		dbT.Title,
+		instName,
+		priorityName,
+		agentName,
+		assignedAt,
+	)
+}
+
+func (s *ticketService) findLastAgentResolution(ticketID primitive.ObjectID) (string, int) {
+	dbMsgs, err := s.ticketRepo.GetMessagesByTicketID(ticketID)
+	if err != nil || len(dbMsgs) == 0 {
+		return "", 0
+	}
+
+	var fallbackAttachments int
+	for i := len(dbMsgs) - 1; i >= 0; i-- {
+		m := dbMsgs[i]
+		if !isSupportRole(m.Role) || m.IsInternal {
+			continue
+		}
+		if strings.TrimSpace(m.Text) != "" {
+			return strings.TrimSpace(m.Text), len(m.Attachments)
+		}
+		if len(m.Attachments) > 0 && fallbackAttachments == 0 {
+			fallbackAttachments = len(m.Attachments)
+		}
+	}
+	return "", fallbackAttachments
+}
+
 func (s *ticketService) resolveTicketRecipientEmail(dbT *models.DBTicket) string {
 	if dbT == nil {
 		return ""
 	}
+	if user, err := s.ticketRepo.FindUserByID(dbT.CreatedBy); err == nil && user != nil {
+		if user.EmailVerified {
+			if valid, err := ValidateEmailFormat(user.Email); err == nil {
+				return valid
+			}
+		}
+	}
 	if valid, err := ValidateEmailFormat(dbT.ContactEmail); err == nil {
 		return valid
 	}
-	if user, err := s.ticketRepo.FindUserByID(dbT.CreatedBy); err == nil && user != nil {
-		if valid, err := ValidateEmailFormat(user.Username); err == nil {
-			return valid
+	return ""
+}
+
+func (s *ticketService) resolveAgentRecipientEmail(agentID primitive.ObjectID) (string, *models.User) {
+	agent, err := s.ticketRepo.FindUserByID(agentID)
+	if err != nil || agent == nil {
+		return "", nil
+	}
+	if agent.EmailVerified {
+		if valid, err := ValidateEmailFormat(agent.Email); err == nil {
+			return valid, agent
 		}
 	}
-	return ""
+	return "", agent
 }
 
 func (s *ticketService) buildFullAPITicket(dbT *models.DBTicket) *models.APITicket {
