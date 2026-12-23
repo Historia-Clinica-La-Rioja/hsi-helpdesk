@@ -477,6 +477,7 @@ func (r *ownerRepository) ListTickets(filter models.OwnerTicketFilter) (*models.
 
 	mongoFilter := bson.M{}
 	andClauses := []bson.M{}
+	nonDateClauses := []bson.M{}
 
 	if dateFilter := buildDateRangeMatch("created_at", filter.From, filter.To); dateFilter != nil {
 		andClauses = append(andClauses, dateFilter)
@@ -484,49 +485,66 @@ func (r *ownerRepository) ListTickets(filter models.OwnerTicketFilter) (*models.
 
 	switch strings.ToLower(strings.TrimSpace(filter.Status)) {
 	case "abierto":
-		andClauses = append(andClauses, bson.M{"state_id": ownerStateOpenID})
+		clause := bson.M{"state_id": ownerStateOpenID}
+		andClauses = append(andClauses, clause)
+		nonDateClauses = append(nonDateClauses, clause)
 	case "en_progreso":
-		andClauses = append(andClauses, bson.M{"state_id": ownerStateInProgressID})
+		clause := bson.M{"state_id": ownerStateInProgressID}
+		andClauses = append(andClauses, clause)
+		nonDateClauses = append(nonDateClauses, clause)
 	case "transferido":
-		andClauses = append(andClauses, bson.M{"state_id": ownerStateTransferredID})
+		clause := bson.M{"state_id": ownerStateTransferredID}
+		andClauses = append(andClauses, clause)
+		nonDateClauses = append(nonDateClauses, clause)
 	case "reabierto":
-		andClauses = append(andClauses, bson.M{"state_id": ownerStateReopenedID})
+		clause := bson.M{"state_id": ownerStateReopenedID}
+		andClauses = append(andClauses, clause)
+		nonDateClauses = append(nonDateClauses, clause)
 	case "resuelto":
-		andClauses = append(andClauses, bson.M{"state_id": bson.M{"$in": []primitive.ObjectID{ownerStateResolvedID, ownerStateClosedID}}})
+		clause := bson.M{"state_id": bson.M{"$in": []primitive.ObjectID{ownerStateResolvedID, ownerStateClosedID}}}
+		andClauses = append(andClauses, clause)
+		nonDateClauses = append(nonDateClauses, clause)
 	}
 
 	if tagFilter := strings.TrimSpace(filter.Tag); tagFilter != "" {
 		if tagFilter == "__none__" || strings.EqualFold(tagFilter, "sin etiqueta") {
-			andClauses = append(andClauses, bson.M{
+			clause := bson.M{
 				"$or": []bson.M{
 					{"tags": bson.M{"$exists": false}},
 					{"tags": nil},
 					{"tags": bson.M{"$size": 0}},
 				},
-			})
+			}
+			andClauses = append(andClauses, clause)
+			nonDateClauses = append(nonDateClauses, clause)
 		} else {
 			tagCatalog := r.fetchAllResolvedTags(ctx)
 			matchedValues := matchTagFilterValues(tagCatalog, tagFilter)
 			if len(matchedValues) == 0 {
 				return &models.OwnerTicketListResponse{
-					Items:      []models.OwnerTicketSummary{},
-					Total:      0,
-					Page:       filter.Page,
-					Limit:      filter.Limit,
-					TotalPages: 1,
+					Items:         []models.OwnerTicketSummary{},
+					Total:         0,
+					Page:          filter.Page,
+					Limit:         filter.Limit,
+					TotalPages:    1,
+					DailyByStatus: []models.DailyStatusCount{},
 				}, nil
 			}
-			andClauses = append(andClauses, bson.M{"tags": bson.M{"$in": matchedValues}})
+			clause := bson.M{"tags": bson.M{"$in": matchedValues}}
+			andClauses = append(andClauses, clause)
+			nonDateClauses = append(nonDateClauses, clause)
 		}
 	}
 
 	if filter.Unassigned {
-		andClauses = append(andClauses, bson.M{
+		clause := bson.M{
 			"$or": []bson.M{
 				{"assigned_to": bson.M{"$exists": false}},
 				{"assigned_to": nil},
 			},
-		})
+		}
+		andClauses = append(andClauses, clause)
+		nonDateClauses = append(nonDateClauses, clause)
 	}
 
 	answeredSet, err := r.getAnsweredTicketIDSet(ctx)
@@ -539,10 +557,12 @@ func (r *ownerRepository) ListTickets(filter models.OwnerTicketFilter) (*models.
 		for id := range answeredSet {
 			answeredIDs = append(answeredIDs, id)
 		}
-		andClauses = append(andClauses, bson.M{
+		clause := bson.M{
 			"_id":      bson.M{"$nin": answeredIDs},
 			"state_id": bson.M{"$nin": []primitive.ObjectID{ownerStateResolvedID, ownerStateClosedID}},
-		})
+		}
+		andClauses = append(andClauses, clause)
+		nonDateClauses = append(nonDateClauses, clause)
 	}
 
 	if q := strings.TrimSpace(filter.Search); q != "" {
@@ -578,11 +598,18 @@ func (r *ownerRepository) ListTickets(filter models.OwnerTicketFilter) (*models.
 			orSearch = append(orSearch, bson.M{"tags": bson.M{"$in": matchedTagValues}})
 		}
 
-		andClauses = append(andClauses, bson.M{"$or": orSearch})
+		clause := bson.M{"$or": orSearch}
+		andClauses = append(andClauses, clause)
+		nonDateClauses = append(nonDateClauses, clause)
 	}
 
 	if len(andClauses) > 0 {
 		mongoFilter["$and"] = andClauses
+	}
+
+	nonDateTicketFilter := bson.M{}
+	if len(nonDateClauses) > 0 {
+		nonDateTicketFilter["$and"] = nonDateClauses
 	}
 
 	total, err := r.ticketsCol.CountDocuments(ctx, mongoFilter)
@@ -608,18 +635,289 @@ func (r *ownerRepository) ListTickets(filter models.OwnerTicketFilter) (*models.
 	}
 
 	summaries := r.buildTicketSummaries(ctx, dbTickets, answeredSet)
+	dailyByStatus, _ := r.aggregateDailyMovementCounts(ctx, nonDateTicketFilter, filter)
 	totalPages := int(math.Ceil(float64(total) / float64(filter.Limit)))
 	if totalPages == 0 {
 		totalPages = 1
 	}
 
 	return &models.OwnerTicketListResponse{
-		Items:      summaries,
-		Total:      total,
-		Page:       filter.Page,
-		Limit:      filter.Limit,
-		TotalPages: totalPages,
+		Items:         summaries,
+		Total:         total,
+		Page:          filter.Page,
+		Limit:         filter.Limit,
+		TotalPages:    totalPages,
+		DailyByStatus: dailyByStatus,
 	}, nil
+}
+
+const maxChartDays = 30
+
+// aggregateDailyMovementCounts cuenta cada movimiento real de estado en el día exacto en que ocurrió,
+// leyendo el historial inmutable de TicketEvents (con respaldo en fechas de Tickets para registros previos a TicketEvents).
+func (r *ownerRepository) aggregateDailyMovementCounts(
+	ctx context.Context,
+	nonDateTicketFilter bson.M,
+	filter models.OwnerTicketFilter,
+) ([]models.DailyStatusCount, error) {
+	artLoc := time.FixedZone("ART", -3*3600)
+
+	var windowFrom, windowTo *time.Time
+	if filter.From == nil && filter.To == nil {
+		nowART := time.Now().In(artLoc)
+		cutoffLocal := time.Date(nowART.Year(), nowART.Month(), nowART.Day(), 0, 0, 0, 0, artLoc).AddDate(0, 0, -(maxChartDays - 1))
+		fromUTC := cutoffLocal.UTC()
+		windowFrom = &fromUTC
+	} else {
+		windowFrom = filter.From
+		windowTo = filter.To
+	}
+
+	// 1. Obtener tickets dentro del alcance de los filtros (no temporales) con fechas mínimas para respaldo histórico
+	proj := options.Find().SetProjection(bson.M{
+		"_id":                  1,
+		"state_id":             1,
+		"created_at":           1,
+		"updated_at":           1,
+		"first_agent_reply_at": 1,
+		"reopened_at":          1,
+		"resolved_at":          1,
+		"closed_at":            1,
+	})
+	tCur, err := r.ticketsCol.Find(ctx, nonDateTicketFilter, proj)
+	if err != nil {
+		return []models.DailyStatusCount{}, err
+	}
+	defer tCur.Close(ctx)
+
+	var scopedTickets []models.DBTicket
+	if err := tCur.All(ctx, &scopedTickets); err != nil {
+		return []models.DailyStatusCount{}, err
+	}
+	if len(scopedTickets) == 0 {
+		return []models.DailyStatusCount{}, nil
+	}
+
+	ticketIDs := make([]primitive.ObjectID, 0, len(scopedTickets))
+	for _, t := range scopedTickets {
+		ticketIDs = append(ticketIDs, t.ID)
+	}
+
+	// 2. Consultar eventos de transición en TicketEvents para esos tickets
+	evFilter := bson.M{
+		"ticket_id": bson.M{"$in": ticketIDs},
+		"event_type": bson.M{"$in": []string{
+			models.EventTicketCreated,
+			models.EventTicketAssigned,
+			models.EventTicketUpdated,
+			models.EventTransferCompleted,
+			models.EventTicketReopened,
+			models.EventTicketResolved,
+		}},
+	}
+	evCur, err := r.eventsCol.Find(ctx, evFilter)
+	if err != nil {
+		return []models.DailyStatusCount{}, err
+	}
+	defer evCur.Close(ctx)
+
+	var events []models.TicketEvent
+	if err := evCur.All(ctx, &events); err != nil {
+		return []models.DailyStatusCount{}, err
+	}
+
+	statusFilter := strings.ToLower(strings.TrimSpace(filter.Status))
+	out := buildDailyMovementCounts(scopedTickets, events, windowFrom, windowTo, statusFilter, artLoc)
+	return capDailyStatusCounts(out, maxChartDays), nil
+}
+
+func classifyEventMovement(ev models.TicketEvent) string {
+	toState := strings.ToLower(strings.TrimSpace(ev.ToState))
+	fromState := strings.ToLower(strings.TrimSpace(ev.FromState))
+
+	switch ev.EventType {
+	case models.EventTicketCreated:
+		return "abierto"
+	case models.EventTransferCompleted:
+		return "transferido"
+	case models.EventTicketReopened:
+		return "reabierto"
+	case models.EventTicketResolved:
+		return "resuelto"
+	case models.EventTicketAssigned:
+		if toState == "en_progreso" && fromState != "en_progreso" {
+			return "en_progreso"
+		}
+	case models.EventTicketUpdated:
+		if toState != "" && toState != fromState {
+			switch toState {
+			case "abierto", "en_progreso", "transferido", "reabierto", "resuelto":
+				return toState
+			case "cerrado":
+				if fromState != "resuelto" {
+					return "resuelto"
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func statusOrderRank(status string) int {
+	switch status {
+	case "abierto":
+		return 1
+	case "en_progreso":
+		return 2
+	case "transferido":
+		return 3
+	case "reabierto":
+		return 4
+	case "resuelto":
+		return 5
+	default:
+		return 0
+	}
+}
+
+func buildDailyMovementCounts(
+	tickets []models.DBTicket,
+	events []models.TicketEvent,
+	fromUTC, toUTC *time.Time,
+	statusFilter string,
+	loc *time.Location,
+) []models.DailyStatusCount {
+	if loc == nil {
+		loc = time.FixedZone("ART", -3*3600)
+	}
+
+	inWindow := func(ts time.Time) bool {
+		if ts.IsZero() {
+			return false
+		}
+		if fromUTC != nil && ts.Before(*fromUTC) {
+			return false
+		}
+		if toUTC != nil && ts.After(*toUTC) {
+			return false
+		}
+		return true
+	}
+
+	type dayTicketKey struct {
+		date     string
+		ticketID primitive.ObjectID
+	}
+	type dayTicketState struct {
+		ts     time.Time
+		status string
+	}
+
+	// Para cada (día, ticket) conservamos únicamente el último estado alcanzado ese día
+	latestPerDayTicket := make(map[dayTicketKey]dayTicketState)
+
+	recordCandidate := func(ticketID primitive.ObjectID, ts time.Time, status string) {
+		if status == "" || !inWindow(ts) {
+			return
+		}
+		dateKey := ts.In(loc).Format("2006-01-02")
+		key := dayTicketKey{date: dateKey, ticketID: ticketID}
+		curr, exists := latestPerDayTicket[key]
+		if !exists || ts.After(curr.ts) || (ts.Equal(curr.ts) && statusOrderRank(status) > statusOrderRank(curr.status)) {
+			latestPerDayTicket[key] = dayTicketState{ts: ts, status: status}
+		}
+	}
+
+	// Rastrear qué tipos de movimiento ya están cubiertos por TicketEvents por ticket
+	type ticketEventKey struct {
+		ticketID primitive.ObjectID
+		status   string
+	}
+	seenTicketStatus := make(map[ticketEventKey]struct{}, len(events))
+
+	for _, ev := range events {
+		st := classifyEventMovement(ev)
+		if st == "" {
+			continue
+		}
+		seenTicketStatus[ticketEventKey{ticketID: ev.TicketID, status: st}] = struct{}{}
+		recordCandidate(ev.TicketID, ev.CreatedAt, st)
+	}
+
+	// Respaldo para tickets históricos creados/movidos antes de que existiera TicketEvents
+	hasEvent := func(tid primitive.ObjectID, st string) bool {
+		_, ok := seenTicketStatus[ticketEventKey{ticketID: tid, status: st}]
+		return ok
+	}
+
+	for _, t := range tickets {
+		if !hasEvent(t.ID, "abierto") {
+			recordCandidate(t.ID, t.CreatedAt, "abierto")
+		}
+		if !hasEvent(t.ID, "en_progreso") {
+			if t.FirstAgentReplyAt != nil {
+				recordCandidate(t.ID, *t.FirstAgentReplyAt, "en_progreso")
+			} else if t.StateID == ownerStateInProgressID {
+				recordCandidate(t.ID, t.UpdatedAt, "en_progreso")
+			}
+		}
+		if !hasEvent(t.ID, "transferido") && t.StateID == ownerStateTransferredID {
+			recordCandidate(t.ID, t.UpdatedAt, "transferido")
+		}
+		if !hasEvent(t.ID, "reabierto") && t.ReopenedAt != nil {
+			recordCandidate(t.ID, *t.ReopenedAt, "reabierto")
+		}
+		if !hasEvent(t.ID, "resuelto") {
+			if t.ResolvedAt != nil {
+				recordCandidate(t.ID, *t.ResolvedAt, "resuelto")
+			} else if t.ClosedAt != nil {
+				recordCandidate(t.ID, *t.ClosedAt, "resuelto")
+			} else if t.StateID == ownerStateResolvedID || t.StateID == ownerStateClosedID {
+				recordCandidate(t.ID, t.UpdatedAt, "resuelto")
+			}
+		}
+	}
+
+	byDate := make(map[string]*models.DailyStatusCount)
+	dates := make([]string, 0)
+
+	for key, st := range latestPerDayTicket {
+		if statusFilter != "" && st.status != statusFilter {
+			continue
+		}
+		entry, exists := byDate[key.date]
+		if !exists {
+			entry = &models.DailyStatusCount{Date: key.date}
+			byDate[key.date] = entry
+			dates = append(dates, key.date)
+		}
+		switch st.status {
+		case "resuelto":
+			entry.Resuelto++
+		case "transferido":
+			entry.Transferido++
+		case "reabierto":
+			entry.Reabierto++
+		case "en_progreso":
+			entry.EnProgreso++
+		case "abierto":
+			entry.Abierto++
+		}
+	}
+
+	sort.Strings(dates)
+	out := make([]models.DailyStatusCount, 0, len(dates))
+	for _, d := range dates {
+		out = append(out, *byDate[d])
+	}
+	return out
+}
+
+func capDailyStatusCounts(items []models.DailyStatusCount, maxDays int) []models.DailyStatusCount {
+	if maxDays <= 0 || len(items) <= maxDays {
+		return items
+	}
+	return items[len(items)-maxDays:]
 }
 
 func (r *ownerRepository) buildTicketSummaries(

@@ -59,3 +59,85 @@ func TestResolveChainedAndMixedTicketTags(t *testing.T) {
 		t.Fatalf("unexpected resolved tags: %v", resolved)
 	}
 }
+
+func TestCapDailyStatusCounts_Max30Days(t *testing.T) {
+	items := make([]models.DailyStatusCount, 45)
+	for i := 0; i < 45; i++ {
+		items[i] = models.DailyStatusCount{
+			Date: time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC).AddDate(0, 0, i).Format("2006-01-02"),
+		}
+	}
+
+	capped := capDailyStatusCounts(items, maxChartDays)
+	if len(capped) != 30 {
+		t.Fatalf("expected 30 items, got %d", len(capped))
+	}
+	if capped[0].Date != items[15].Date || capped[29].Date != items[44].Date {
+		t.Fatalf("expected last 30 days (%s..%s), got (%s..%s)", items[15].Date, items[44].Date, capped[0].Date, capped[29].Date)
+	}
+}
+
+func TestBuildDailyMovementCounts_TracksEachActionOnItsOwnDay(t *testing.T) {
+	loc := time.FixedZone("ART", -3*3600)
+	day1 := time.Date(2026, 12, 21, 10, 0, 0, 0, loc).UTC()
+	day2 := time.Date(2026, 12, 22, 14, 0, 0, 0, loc).UTC()
+	day3 := time.Date(2026, 12, 23, 11, 0, 0, 0, loc).UTC()
+
+	multiDayTicket := primitive.NewObjectID()
+	sameDayTicket := primitive.NewObjectID()
+	legacyTicket := primitive.NewObjectID()
+
+	tickets := []models.DBTicket{
+		{
+			ID:         multiDayTicket,
+			StateID:    ownerStateResolvedID,
+			CreatedAt:  day1,
+			UpdatedAt:  day3,
+			ResolvedAt: &day3,
+		},
+		{
+			ID:         sameDayTicket,
+			StateID:    ownerStateResolvedID,
+			CreatedAt:  day3,
+			UpdatedAt:  day3.Add(30 * time.Minute),
+			ResolvedAt: func() *time.Time { v := day3.Add(30 * time.Minute); return &v }(),
+		},
+		{
+			ID:         legacyTicket,
+			StateID:    ownerStateResolvedID,
+			CreatedAt:  day1,
+			UpdatedAt:  day3,
+			ResolvedAt: &day3,
+		},
+	}
+
+	events := []models.TicketEvent{
+		// Ticket multi-día: día 1 creado y tomado -> último estado día 1 = en_progreso; día 2 transferido; día 3 resuelto
+		{TicketID: multiDayTicket, EventType: models.EventTicketCreated, ToState: "abierto", CreatedAt: day1},
+		{TicketID: multiDayTicket, EventType: models.EventTicketAssigned, FromState: "abierto", ToState: "en_progreso", CreatedAt: day1.Add(15 * time.Minute)},
+		{TicketID: multiDayTicket, EventType: models.EventTransferCompleted, FromState: "en_progreso", ToState: "transferido", CreatedAt: day2},
+		{TicketID: multiDayTicket, EventType: models.EventTicketResolved, FromState: "transferido", ToState: "resuelto", CreatedAt: day3},
+		// Ticket mismo día: creado, tomado y resuelto el día 3 -> cuenta solo 1 vez el día 3 como resuelto
+		{TicketID: sameDayTicket, EventType: models.EventTicketCreated, ToState: "abierto", CreatedAt: day3},
+		{TicketID: sameDayTicket, EventType: models.EventTicketAssigned, FromState: "abierto", ToState: "en_progreso", CreatedAt: day3.Add(10 * time.Minute)},
+		{TicketID: sameDayTicket, EventType: models.EventTicketResolved, FromState: "en_progreso", ToState: "resuelto", CreatedAt: day3.Add(30 * time.Minute)},
+	}
+
+	got := buildDailyMovementCounts(tickets, events, nil, nil, "", loc)
+	if len(got) != 3 {
+		t.Fatalf("expected 3 days of movements, got %d (%+v)", len(got), got)
+	}
+
+	// Día 1: multiDayTicket terminó en_progreso (1) + legacyTicket abierto (1)
+	if got[0].Date != "2026-12-21" || got[0].EnProgreso != 1 || got[0].Abierto != 1 || got[0].Resuelto != 0 {
+		t.Fatalf("unexpected day 1 counts: %+v", got[0])
+	}
+	// Día 2: multiDayTicket transferido (1)
+	if got[1].Date != "2026-12-22" || got[1].Transferido != 1 || got[1].Abierto != 0 || got[1].Resuelto != 0 {
+		t.Fatalf("unexpected day 2 counts: %+v", got[1])
+	}
+	// Día 3: los 3 tickets resueltos (multiDay + sameDay + legacy), sin duplicar abierto ni en_progreso del sameDayTicket
+	if got[2].Date != "2026-12-23" || got[2].Resuelto != 3 || got[2].Abierto != 0 || got[2].EnProgreso != 0 {
+		t.Fatalf("unexpected day 3 counts: %+v", got[2])
+	}
+}

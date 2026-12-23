@@ -60,12 +60,22 @@ export interface OwnerTicketSummary {
   participating_agents: OwnerAgentRef[];
 }
 
+export interface DailyStatusCount {
+  date: string;
+  resuelto: number;
+  transferido: number;
+  reabierto: number;
+  en_progreso: number;
+  abierto: number;
+}
+
 export interface OwnerTicketListResponse {
   items: OwnerTicketSummary[];
   total: number;
   page: number;
   limit: number;
   total_pages: number;
+  daily_by_status?: DailyStatusCount[];
 }
 
 export interface OwnerTicketMessage {

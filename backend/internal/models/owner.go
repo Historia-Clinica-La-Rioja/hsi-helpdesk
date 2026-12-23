@@ -72,12 +72,22 @@ type OwnerTicketSummary struct {
 	ParticipatingAgents []OwnerAgentRef `json:"participating_agents"`
 }
 
+type DailyStatusCount struct {
+	Date        string `json:"date"`
+	Resuelto    int64  `json:"resuelto"`
+	Transferido int64  `json:"transferido"`
+	Reabierto   int64  `json:"reabierto"`
+	EnProgreso  int64  `json:"en_progreso"`
+	Abierto     int64  `json:"abierto"`
+}
+
 type OwnerTicketListResponse struct {
-	Items      []OwnerTicketSummary `json:"items"`
-	Total      int64                `json:"total"`
-	Page       int                  `json:"page"`
-	Limit      int                  `json:"limit"`
-	TotalPages int                  `json:"total_pages"`
+	Items         []OwnerTicketSummary `json:"items"`
+	Total         int64                `json:"total"`
+	Page          int                  `json:"page"`
+	Limit         int                  `json:"limit"`
+	TotalPages    int                  `json:"total_pages"`
+	DailyByStatus []DailyStatusCount   `json:"daily_by_status"`
 }
 
 type OwnerTicketMessage struct {
