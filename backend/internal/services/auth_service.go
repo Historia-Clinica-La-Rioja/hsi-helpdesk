@@ -158,6 +158,8 @@ func (s *authService) RegisterAndLoginSSO(username, dni, base64Payload string) (
 }
 
 func (s *authService) AuthenticateUser(username, role, dni, password string) (*models.User, string, error) {
+	username = strings.TrimSpace(username)
+	dni = strings.TrimSpace(dni)
 	switch strings.ToLower(role) {
 	case "user":
 		if dni == "" {
@@ -300,6 +302,9 @@ func (s *authService) fetchPublicUserFromHSI(tokenParam string) (*hsiPublicUserR
 }
 
 func (s *authService) verifyAndMigratePassword(user *models.User, plainPassword string) error {
+	if user.Password == nil || strings.TrimSpace(*user.Password) == "" {
+		return errors.New("credenciales inválidas")
+	}
 	stored := *user.Password
 	isBcrypt := strings.HasPrefix(stored, "$2a$") || strings.HasPrefix(stored, "$2b$") || strings.HasPrefix(stored, "$2y$")
 

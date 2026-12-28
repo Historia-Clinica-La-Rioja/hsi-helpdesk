@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/Historia-Clinica-La-Rioja/hsi-helpdesk/internal/models"
+	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
 )
 
@@ -252,5 +253,35 @@ func TestBuildAgentTimeDistributionAndInactivity(t *testing.T) {
 	expectedTotal := int64(2*3600 + (4*3600 + 15*60) + 3600)
 	if totalInactive != expectedTotal {
 		t.Fatalf("expected totalInactive %d, got %d", expectedTotal, totalInactive)
+	}
+}
+
+func TestBuildUserUpdateDoc_UnsetsLegacyPassword(t *testing.T) {
+	withPwd := buildUserUpdateDoc(bson.M{"password": "$2a$10$hash", "first_name": "Ana"})
+	unset, ok := withPwd["$unset"].(bson.M)
+	if !ok {
+		t.Fatalf("expected $unset when password is updated, got %+v", withPwd)
+	}
+	if _, exists := unset["Password"]; !exists {
+		t.Fatalf("expected legacy Password key in $unset, got %+v", unset)
+	}
+
+	withoutPwd := buildUserUpdateDoc(bson.M{"first_name": "Ana"})
+	if _, hasUnset := withoutPwd["$unset"]; hasUnset {
+		t.Fatalf("did not expect $unset when password is not updated, got %+v", withoutPwd)
+	}
+}
+
+func TestToOwnerUserDTO_HasPassword(t *testing.T) {
+	hash := "$2a$10$abcdef"
+	withPwd := toOwnerUserDTO(&models.User{ID: primitive.NewObjectID(), Username: "agent1", Password: &hash}, time.Now().UTC())
+	if !withPwd.HasPassword {
+		t.Fatalf("expected HasPassword=true when password hash exists")
+	}
+
+	empty := "   "
+	withoutPwd := toOwnerUserDTO(&models.User{ID: primitive.NewObjectID(), Username: "user1", Password: &empty}, time.Now().UTC())
+	if withoutPwd.HasPassword {
+		t.Fatalf("expected HasPassword=false when password is blank")
 	}
 }

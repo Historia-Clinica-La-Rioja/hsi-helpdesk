@@ -272,6 +272,7 @@ export interface OwnerUserDTO {
   role: string;
   dni?: string;
   specialization?: string;
+  has_password?: boolean;
   is_active: boolean;
   is_online: boolean;
   last_seen_at?: string;

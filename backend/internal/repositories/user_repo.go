@@ -2,7 +2,9 @@ package repositories
 
 import (
 	"context"
+	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Historia-Clinica-La-Rioja/hsi-helpdesk/internal/models"
@@ -34,15 +36,35 @@ func NewUserRepository(db *mongo.Database) UserRepository {
 	}
 }
 
+func activeNotDeletedFilter() bson.M {
+	return bson.M{
+		"$or": []bson.M{
+			{"deleted_at": bson.M{"$exists": false}},
+			{"deleted_at": nil},
+		},
+	}
+}
+
 func (r *userRepository) FindByUsernameAndDNI(username, dni string) (*models.User, error) {
+	cleanUser := strings.TrimSpace(username)
+	cleanDNI := strings.TrimSpace(dni)
 	return r.findOne(bson.M{
-		"username":              username,
-		"identification_number": dni,
+		"$and": []bson.M{
+			activeNotDeletedFilter(),
+			{"username": bson.M{"$regex": "^" + regexp.QuoteMeta(cleanUser) + "$", "$options": "i"}},
+			{"identification_number": cleanDNI},
+		},
 	})
 }
 
 func (r *userRepository) FindByUsername(username string) (*models.User, error) {
-	return r.findOne(bson.M{"username": username})
+	cleanUser := strings.TrimSpace(username)
+	return r.findOne(bson.M{
+		"$and": []bson.M{
+			activeNotDeletedFilter(),
+			{"username": bson.M{"$regex": "^" + regexp.QuoteMeta(cleanUser) + "$", "$options": "i"}},
+		},
+	})
 }
 
 func (r *userRepository) FindByHSIID(id int) (*models.User, error) {

@@ -285,6 +285,7 @@ type OwnerUserDTO struct {
 	Role           string     `json:"role"`
 	DNI            string     `json:"dni,omitempty"`
 	Specialization string     `json:"specialization,omitempty"`
+	HasPassword    bool       `json:"has_password"`
 	IsActive       bool       `json:"is_active"`
 	IsOnline       bool       `json:"is_online"`
 	LastSeenAt     *time.Time `json:"last_seen_at,omitempty"`

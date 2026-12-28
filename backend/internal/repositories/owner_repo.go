@@ -2740,12 +2740,22 @@ func (r *ownerRepository) CreateUser(user *models.User) (*models.User, error) {
 	return user, nil
 }
 
+func buildUserUpdateDoc(setFields bson.M) bson.M {
+	update := bson.M{"$set": setFields}
+	if _, hasPwd := setFields["password"]; hasPwd {
+		// Limpia el campo legado "Password" (mayúscula) para evitar que sobrescriba "password" al decodificar en login
+		update["$unset"] = bson.M{"Password": ""}
+	}
+	return update
+}
+
 func (r *ownerRepository) UpdateUser(id primitive.ObjectID, setFields bson.M) (*models.User, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), defaultTimeout)
 	defer cancel()
 
 	setFields["updated_at"] = time.Now().UTC()
-	if _, err := r.usersCol.UpdateOne(ctx, bson.M{"_id": id}, bson.M{"$set": setFields}); err != nil {
+	update := buildUserUpdateDoc(setFields)
+	if _, err := r.usersCol.UpdateOne(ctx, bson.M{"_id": id}, update); err != nil {
 		return nil, err
 	}
 	return r.FindUserByID(id)
@@ -3386,6 +3396,7 @@ func toOwnerUserDTO(u *models.User, now time.Time) models.OwnerUserDTO {
 		Role:           u.Role,
 		DNI:            u.DNI,
 		Specialization: u.Specialization,
+		HasPassword:    u.Password != nil && strings.TrimSpace(*u.Password) != "",
 		IsActive:       u.IsActive,
 		IsOnline:       isUserOnline(u, now),
 		LastSeenAt:     u.LastSeenAt,

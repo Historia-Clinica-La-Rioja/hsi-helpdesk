@@ -144,6 +144,9 @@ func (s *ownerService) CreateUser(actorID primitive.ObjectID, req models.CreateO
 		hashStr := string(hash)
 		passwordPtr = &hashStr
 	} else if rawPassword != "" {
+		if len(rawPassword) < 6 {
+			return nil, errors.New("la contraseña debe tener al menos 6 caracteres")
+		}
 		hash, err := bcrypt.GenerateFromPassword([]byte(rawPassword), bcrypt.DefaultCost)
 		if err != nil {
 			return nil, errors.New("error procesando la contraseña")
@@ -365,6 +368,7 @@ func buildOwnerUserDTO(u *models.User) models.OwnerUserDTO {
 		Role:           u.Role,
 		DNI:            u.DNI,
 		Specialization: u.Specialization,
+		HasPassword:    u.Password != nil && strings.TrimSpace(*u.Password) != "",
 		IsActive:       u.IsActive,
 		IsOnline:       isOnline,
 		LastSeenAt:     u.LastSeenAt,
