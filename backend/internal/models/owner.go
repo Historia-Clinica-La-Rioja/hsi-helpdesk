@@ -214,6 +214,7 @@ type OwnerAgentMonitor struct {
 	Username              string     `json:"username"`
 	Role                  string     `json:"role"`
 	Specialization        string     `json:"specialization"`
+	Institutions          []string   `json:"institutions,omitempty"`
 	IsActive              bool       `json:"is_active"`
 	IsOnline              bool       `json:"is_online"`
 	LastActivityAt        *time.Time `json:"last_activity_at,omitempty"`
@@ -223,15 +224,49 @@ type OwnerAgentMonitor struct {
 	ReopenedTickets       int64      `json:"reopened_tickets"`
 	TransferredOutTickets int64      `json:"transferred_out_tickets"`
 	TransferredInTickets  int64      `json:"transferred_in_tickets"`
+	TransferRate          float64    `json:"transfer_rate"`
 	TransferButtonUses    int64      `json:"transfer_button_uses"`
 	TransferFailed        int64      `json:"transfer_failed"`
 	AvgResolutionSeconds  int64      `json:"avg_resolution_seconds"`
 }
 
+type HourlyActivityBucket struct {
+	Hour  int    `json:"hour"`
+	Label string `json:"label"`
+	Count int64  `json:"count"`
+}
+
+type TimeSlotActivityStat struct {
+	Slot       string  `json:"slot"`
+	Count      int64   `json:"count"`
+	Percentage float64 `json:"percentage"`
+}
+
+type InactivityPeriod struct {
+	StartAt         time.Time `json:"start_at"`
+	EndAt           time.Time `json:"end_at"`
+	DurationSeconds int64     `json:"duration_seconds"`
+	IsCurrent       bool      `json:"is_current,omitempty"`
+}
+
+type AgentDailyPerformance struct {
+	Date           string `json:"date"`
+	Attended       int64  `json:"attended"`
+	Resolved       int64  `json:"resolved"`
+	TransferredOut int64  `json:"transferred_out"`
+}
+
 type OwnerAgentActivityResponse struct {
-	Agent         OwnerAgentMonitor      `json:"agent"`
-	RecentTickets []OwnerTicketSummary   `json:"recent_tickets"`
-	RecentEvents  []OwnerTicketEventView `json:"recent_events"`
+	Agent              OwnerAgentMonitor       `json:"agent"`
+	RecentTickets      []OwnerTicketSummary    `json:"recent_tickets"`
+	RecentEvents       []OwnerTicketEventView  `json:"recent_events"`
+	DailyPerformance   []AgentDailyPerformance `json:"daily_performance"`
+	HourlyDistribution []HourlyActivityBucket  `json:"hourly_distribution"`
+	TimeSlots          []TimeSlotActivityStat  `json:"time_slots"`
+	InactivityPeriods  []InactivityPeriod      `json:"inactivity_periods"`
+	TotalInactiveSecs  int64                   `json:"total_inactive_seconds"`
+	LongestGapSecs     int64                   `json:"longest_gap_seconds"`
+	CurrentIdleSecs    int64                   `json:"current_idle_seconds"`
 }
 
 type OwnerAgentRankingResponse struct {

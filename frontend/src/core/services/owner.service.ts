@@ -201,6 +201,7 @@ export interface OwnerAgentMonitor {
   username: string;
   role: string;
   specialization: string;
+  institutions?: string[];
   is_active: boolean;
   is_online: boolean;
   last_activity_at?: string;
@@ -210,15 +211,49 @@ export interface OwnerAgentMonitor {
   reopened_tickets: number;
   transferred_out_tickets: number;
   transferred_in_tickets: number;
+  transfer_rate?: number;
   transfer_button_uses: number;
   transfer_failed: number;
   avg_resolution_seconds: number;
+}
+
+export interface HourlyActivityBucket {
+  hour: number;
+  label: string;
+  count: number;
+}
+
+export interface TimeSlotActivityStat {
+  slot: string;
+  count: number;
+  percentage: number;
+}
+
+export interface InactivityPeriod {
+  start_at: string;
+  end_at: string;
+  duration_seconds: number;
+  is_current?: boolean;
+}
+
+export interface AgentDailyPerformance {
+  date: string;
+  attended: number;
+  resolved: number;
+  transferred_out: number;
 }
 
 export interface OwnerAgentActivityResponse {
   agent: OwnerAgentMonitor;
   recent_tickets: OwnerTicketSummary[];
   recent_events: OwnerTicketEventView[];
+  daily_performance?: AgentDailyPerformance[];
+  hourly_distribution?: HourlyActivityBucket[];
+  time_slots?: TimeSlotActivityStat[];
+  inactivity_periods?: InactivityPeriod[];
+  total_inactive_seconds?: number;
+  longest_gap_seconds?: number;
+  current_idle_seconds?: number;
 }
 
 export interface OwnerAgentRankingResponse {
@@ -382,15 +417,24 @@ export class OwnerService {
     });
   }
 
-  listAgents(query?: PeriodQuery): Observable<OwnerAgentMonitor[]> {
-    return this.http.get<OwnerAgentMonitor[]>(`${this.baseUrl}/agents`, {
-      params: this.buildPeriodParams(query)
-    });
+  listAgents(query?: PeriodQuery & { institution?: string }): Observable<OwnerAgentMonitor[]> {
+    let params = this.buildPeriodParams(query);
+    if (query?.institution) {
+      params = params.set('institution', query.institution);
+    }
+    return this.http.get<OwnerAgentMonitor[]>(`${this.baseUrl}/agents`, { params });
   }
 
-  getAgentActivity(agentId: string, query?: PeriodQuery): Observable<OwnerAgentActivityResponse> {
+  getAgentActivity(
+    agentId: string,
+    query?: PeriodQuery & { institution?: string }
+  ): Observable<OwnerAgentActivityResponse> {
+    let params = this.buildPeriodParams(query);
+    if (query?.institution) {
+      params = params.set('institution', query.institution);
+    }
     return this.http.get<OwnerAgentActivityResponse>(`${this.baseUrl}/agents/${agentId}/activity`, {
-      params: this.buildPeriodParams(query)
+      params
     });
   }
 

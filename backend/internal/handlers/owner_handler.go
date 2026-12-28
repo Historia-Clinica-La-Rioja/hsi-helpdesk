@@ -149,7 +149,17 @@ func (h *OwnerHandler) ListAgents(c *gin.Context) {
 		return
 	}
 
-	res, err := h.ownerService.GetAgentsMonitoring(from, to)
+	var institutionID *primitive.ObjectID
+	if rawInst := strings.TrimSpace(c.Query("institution")); rawInst != "" {
+		oid, err := primitive.ObjectIDFromHex(rawInst)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "ID de establecimiento inválido"})
+			return
+		}
+		institutionID = &oid
+	}
+
+	res, err := h.ownerService.GetAgentsMonitoring(from, to, institutionID)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Error obteniendo monitoreo de agentes"})
 		return
@@ -169,7 +179,17 @@ func (h *OwnerHandler) GetAgentActivity(c *gin.Context) {
 		return
 	}
 
-	res, err := h.ownerService.GetAgentActivity(agentID, from, to)
+	var institutionID *primitive.ObjectID
+	if rawInst := strings.TrimSpace(c.Query("institution")); rawInst != "" {
+		oid, err := primitive.ObjectIDFromHex(rawInst)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "ID de establecimiento inválido"})
+			return
+		}
+		institutionID = &oid
+	}
+
+	res, err := h.ownerService.GetAgentActivity(agentID, from, to, institutionID)
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "Agente no encontrado"})
 		return

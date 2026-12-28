@@ -198,3 +198,59 @@ func TestCalculateUserResolutionPerspective(t *testing.T) {
 		t.Fatalf("expected avg 2.3 messages, got %v", res.AvgMessagesToResolution)
 	}
 }
+
+func TestComputeTransferRate(t *testing.T) {
+	if got := computeTransferRate(0, 10); got != 0 {
+		t.Fatalf("expected 0, got %v", got)
+	}
+	if got := computeTransferRate(3, 0); got != 0 {
+		t.Fatalf("expected 0 when attended=0, got %v", got)
+	}
+	if got := computeTransferRate(3, 8); got != 37.5 {
+		t.Fatalf("expected 37.5, got %v", got)
+	}
+	if got := computeTransferRate(5, 2); got != 100 {
+		t.Fatalf("expected cap at 100, got %v", got)
+	}
+}
+
+func TestBuildAgentTimeDistributionAndInactivity(t *testing.T) {
+	loc := time.FixedZone("ART", -3*3600)
+	t1 := time.Date(2026, 12, 28, 9, 0, 0, 0, loc)
+	t2 := time.Date(2026, 12, 28, 9, 15, 0, 0, loc)  // 15 min gap (no inactividad)
+	t3 := time.Date(2026, 12, 28, 11, 15, 0, 0, loc) // 2h gap (inactividad)
+	t4 := time.Date(2026, 12, 28, 15, 30, 0, 0, loc) // 4h15m gap (inactividad)
+	now := time.Date(2026, 12, 28, 16, 30, 0, 0, loc) // 1h idle actual
+
+	hourly, slots := buildAgentTimeDistribution([]time.Time{t1, t2, t3, t4}, loc)
+	if len(hourly) != 24 {
+		t.Fatalf("expected 24 hourly buckets, got %d", len(hourly))
+	}
+	if hourly[9].Count != 2 || hourly[11].Count != 1 || hourly[15].Count != 1 {
+		t.Fatalf("unexpected hourly counts: 9=%d 11=%d 15=%d", hourly[9].Count, hourly[11].Count, hourly[15].Count)
+	}
+	if slots[1].Count != 3 || slots[1].Percentage != 75 {
+		t.Fatalf("expected morning slot 3 (75%%), got %+v", slots[1])
+	}
+	if slots[2].Count != 1 || slots[2].Percentage != 25 {
+		t.Fatalf("expected afternoon slot 1 (25%%), got %+v", slots[2])
+	}
+
+	periods, totalInactive, longestGap, currentIdle := buildAgentInactivityPeriods([]time.Time{t1, t2, t3, t4}, &t4, now, true, 1800)
+	if len(periods) != 3 {
+		t.Fatalf("expected 3 inactivity periods (2 historical + 1 current), got %d", len(periods))
+	}
+	if !periods[0].IsCurrent || periods[0].DurationSeconds != 3600 {
+		t.Fatalf("expected first period to be current 3600s, got %+v", periods[0])
+	}
+	if currentIdle != 3600 {
+		t.Fatalf("expected currentIdle 3600s, got %d", currentIdle)
+	}
+	if longestGap != 4*3600+15*60 {
+		t.Fatalf("expected longestGap 15300s, got %d", longestGap)
+	}
+	expectedTotal := int64(2*3600 + (4*3600 + 15*60) + 3600)
+	if totalInactive != expectedTotal {
+		t.Fatalf("expected totalInactive %d, got %d", expectedTotal, totalInactive)
+	}
+}

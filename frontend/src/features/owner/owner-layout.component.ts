@@ -24,12 +24,12 @@ interface OwnerNavItem {
         <div class="mobile-backdrop" (click)="mobileMenuOpen.set(false)"></div>
       }
 
-      <aside class="owner-sidebar" [class.open]="mobileMenuOpen()" [class.collapsed]="isCompactLayout()">
+      <aside class="owner-sidebar" [class.open]="mobileMenuOpen()" [class.collapsed]="sidebarCollapsed()">
         <div class="brand-header">
           <div class="brand-badge" title="HSI Soporte · Panel Propietario">
             <span class="material-icons">admin_panel_settings</span>
           </div>
-          @if (!isCompactLayout()) {
+          @if (!sidebarCollapsed()) {
             <div class="brand-text">
               <span class="brand-title">HSI Soporte</span>
               <span class="brand-sub">Panel Propietario</span>
@@ -38,10 +38,10 @@ interface OwnerNavItem {
           <button
             type="button"
             class="collapse-toggle-btn"
-            [title]="isCompactLayout() ? 'Expandir barra lateral' : 'Colapsar barra lateral'"
+            [title]="sidebarCollapsed() ? 'Expandir barra lateral' : 'Colapsar barra lateral'"
             (click)="toggleSidebarCollapse()"
           >
-            <span class="material-icons">{{ isCompactLayout() ? 'chevron_right' : 'chevron_left' }}</span>
+            <span class="material-icons">{{ sidebarCollapsed() ? 'chevron_right' : 'chevron_left' }}</span>
           </button>
           <button type="button" class="mobile-close-btn" (click)="mobileMenuOpen.set(false)">
             <span class="material-icons">close</span>
@@ -58,7 +58,7 @@ interface OwnerNavItem {
               (click)="mobileMenuOpen.set(false)"
             >
               <span class="material-icons">{{ item.icon }}</span>
-              @if (!isCompactLayout()) {
+              @if (!sidebarCollapsed()) {
                 <span>{{ item.label }}</span>
               }
             </a>
@@ -68,14 +68,14 @@ interface OwnerNavItem {
         <div class="sidebar-footer">
           <a class="nav-link secondary-link" routerLink="/home/tickets" title="Ir a Panel Agente" (click)="mobileMenuOpen.set(false)">
             <span class="material-icons">support_agent</span>
-            @if (!isCompactLayout()) {
+            @if (!sidebarCollapsed()) {
               <span>Ir a Panel Agente</span>
             }
           </a>
 
           <div class="owner-profile-card" [title]="userDisplayName() + ' (OWNER · En línea)'">
             <div class="profile-avatar">{{ userInitials() }}</div>
-            @if (!isCompactLayout()) {
+            @if (!sidebarCollapsed()) {
               <div class="profile-meta">
                 <span class="profile-name">{{ userDisplayName() }}</span>
                 <span class="profile-role">OWNER · En línea</span>
@@ -90,7 +90,7 @@ interface OwnerNavItem {
               </button>
             }
           </div>
-          @if (isCompactLayout()) {
+          @if (sidebarCollapsed()) {
             <button
               type="button"
               class="nav-link secondary-link compact-logout-btn"
@@ -157,6 +157,7 @@ interface OwnerNavItem {
       height: 100vh;
       z-index: 40;
       box-shadow: 4px 0 18px rgba(15, 23, 42, 0.12);
+      overflow: hidden;
       transition: width 0.2s ease;
     }
 
@@ -583,13 +584,7 @@ export class OwnerLayoutComponent implements OnInit, OnDestroy {
   mobileMenuOpen = signal(false);
   showLogoutConfirm = signal(false);
   isShiftsRoute = signal(false);
-  manualCollapse = signal<boolean | null>(null);
-
-  isCompactLayout = computed(() => {
-    const manual = this.manualCollapse();
-    if (manual !== null) return manual;
-    return this.isShiftsRoute();
-  });
+  sidebarCollapsed = signal(false);
 
   readonly navItems: OwnerNavItem[] = [
     { label: 'Dashboard', route: '/owner/dashboard', icon: 'dashboard' },
@@ -629,15 +624,11 @@ export class OwnerLayoutComponent implements OnInit, OnDestroy {
   }
 
   private syncRouteState(url: string): void {
-    const onShifts = url.startsWith('/owner/shifts');
-    if (onShifts !== this.isShiftsRoute()) {
-      this.manualCollapse.set(null);
-    }
-    this.isShiftsRoute.set(onShifts);
+    this.isShiftsRoute.set(url.startsWith('/owner/shifts'));
   }
 
   toggleSidebarCollapse(): void {
-    this.manualCollapse.set(!this.isCompactLayout());
+    this.sidebarCollapsed.update(collapsed => !collapsed);
   }
 
   ngOnDestroy(): void {
