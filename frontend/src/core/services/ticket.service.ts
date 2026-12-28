@@ -46,6 +46,7 @@ export interface Ticket {
   creator_name?: string;
   creator_email?: string;
   agent_name?: string;
+  contact_email?: string;
 }
 
 export interface AgentSummary {
@@ -159,37 +160,38 @@ export class TicketService {
   }
 
   createTicket(
-    _email: string,
-    institution: string,
-    priority: string,
-    title: string,
-    description: string,
-    tags: string[],
-    attachments: string[]
-  ): Observable<CreateTicketResponse> {
-    return this.http
-      .post<any>(`${this.apiUrl}/tickets`, {
-        title,
-        description,
-        institution,
-        priority,
-        tags,
-        attachments
+  email: string,
+  institution: string,
+  priority: string,
+  title: string,
+  description: string,
+  tags: string[],
+  attachments: string[]
+): Observable<CreateTicketResponse> {
+  return this.http
+    .post<any>(`${this.apiUrl}/tickets`, {
+      email: email.trim().toLowerCase(),
+      title,
+      description,
+      institution,
+      priority,
+      tags,
+      attachments
+    })
+    .pipe(
+      map(res => ({
+        message: res.message,
+        ticket: this.normalizeTicket(res.ticket)
+      })),
+      tap(res => {
+        if (res.ticket?.id) {
+          this.allTickets.update(list =>
+            list.some(t => t.id === res.ticket.id) ? list : [res.ticket, ...list]
+          );
+        }
       })
-      .pipe(
-        map(res => ({
-          message: res.message,
-          ticket: this.normalizeTicket(res.ticket)
-        })),
-        tap(res => {
-          if (res.ticket?.id) {
-            this.allTickets.update(list =>
-              list.some(t => t.id === res.ticket.id) ? list : [res.ticket, ...list]
-            );
-          }
-        })
-      );
-  }
+    );
+}
 
   updateTicket(
     id: string,

@@ -27,6 +27,7 @@ type CreateTicketRequest struct {
 	Priority    string   `json:"priority"`
 	Tags        []string `json:"tags"`
 	Attachments []string `json:"attachments"`
+	Email       string   `json:"email"`
 }
 
 type UpdateTicketRequest struct {
@@ -87,7 +88,13 @@ func (h *TicketHandler) CreateTicket(c *gin.Context) {
 
 	created, err := h.ticketService.CreateTicket(userObjID, apiTicket)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Error al crear ticket: " + err.Error()})
+		errMsg := err.Error()
+		lower := strings.ToLower(errMsg)
+		if strings.Contains(lower, "correo") || strings.Contains(lower, "etiquetas") {
+			c.JSON(http.StatusBadRequest, gin.H{"error": errMsg})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Error al crear ticket: " + errMsg})
 		return
 	}
 

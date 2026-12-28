@@ -6,6 +6,10 @@ import { filter } from 'rxjs';
 import { AuthService } from '../../core/services/auth.service';
 import { PresenceService } from '../../core/services/presence.service';
 import { TicketService } from '../../core/services/ticket.service';
+import {
+  EmailModalMode,
+  EmailVerificationModalComponent
+} from '../../shared/components/email-verification-modal/email-verification-modal.component';
 
 interface OwnerNavItem {
   label: string;
@@ -16,7 +20,13 @@ interface OwnerNavItem {
 @Component({
   selector: 'app-owner-layout',
   standalone: true,
-  imports: [CommonModule, RouterOutlet, RouterLink, RouterLinkActive],
+  imports: [
+    CommonModule,
+    RouterOutlet,
+    RouterLink,
+    RouterLinkActive,
+    EmailVerificationModalComponent
+  ],
   template: `
     <div class="owner-shell">
       <!-- Overlay móvil -->
@@ -82,6 +92,15 @@ interface OwnerNavItem {
               </div>
               <button
                 type="button"
+                class="email-icon-btn"
+                [class.email-verified]="hasVerifiedEmail()"
+                [title]="emailButtonTooltip()"
+                (click)="openManageEmailModal()"
+              >
+                <span class="material-icons">{{ hasVerifiedEmail() ? 'mark_email_read' : 'mail_outline' }}</span>
+              </button>
+              <button
+                type="button"
                 class="logout-icon-btn"
                 title="Cerrar sesión"
                 (click)="showLogoutConfirm.set(true)"
@@ -91,6 +110,15 @@ interface OwnerNavItem {
             }
           </div>
           @if (isCompactLayout()) {
+            <button
+              type="button"
+              class="nav-link secondary-link compact-email-btn"
+              [class.email-verified]="hasVerifiedEmail()"
+              [title]="emailButtonTooltip()"
+              (click)="openManageEmailModal()"
+            >
+              <span class="material-icons">{{ hasVerifiedEmail() ? 'mark_email_read' : 'mail_outline' }}</span>
+            </button>
             <button
               type="button"
               class="nav-link secondary-link compact-logout-btn"
@@ -116,6 +144,13 @@ interface OwnerNavItem {
         </main>
       </div>
     </div>
+
+    @if (showEmailModal()) {
+      <app-email-verification-modal
+        [mode]="emailModalMode()"
+        (closed)="showEmailModal.set(false)"
+      ></app-email-verification-modal>
+    }
 
     @if (showLogoutConfirm()) {
       <div class="confirm-overlay" (click)="showLogoutConfirm.set(false)">
@@ -228,9 +263,18 @@ interface OwnerNavItem {
       font-size: 18px;
     }
 
+    .compact-email-btn,
     .compact-logout-btn {
       border: none;
       cursor: pointer;
+    }
+
+    .compact-email-btn {
+      color: #fbbf24;
+    }
+
+    .compact-email-btn.email-verified {
+      color: #4ade80;
     }
 
     .brand-header {
@@ -343,7 +387,7 @@ interface OwnerNavItem {
     .owner-profile-card {
       display: flex;
       align-items: center;
-      gap: 10px;
+      gap: 8px;
       padding: 10px;
       border-radius: 10px;
       background-color: rgba(255, 255, 255, 0.05);
@@ -384,6 +428,7 @@ interface OwnerNavItem {
       color: #4ade80;
     }
 
+    .email-icon-btn,
     .logout-icon-btn {
       background: transparent;
       border: none;
@@ -394,6 +439,18 @@ interface OwnerNavItem {
       display: flex;
       align-items: center;
       justify-content: center;
+    }
+
+    .email-icon-btn {
+      color: #fbbf24;
+    }
+
+    .email-icon-btn.email-verified {
+      color: #4ade80;
+    }
+
+    .email-icon-btn:hover {
+      background-color: rgba(255, 255, 255, 0.1);
     }
 
     .logout-icon-btn:hover {
@@ -582,6 +639,8 @@ export class OwnerLayoutComponent implements OnInit, OnDestroy {
 
   mobileMenuOpen = signal(false);
   showLogoutConfirm = signal(false);
+  showEmailModal = signal(false);
+  emailModalMode = signal<EmailModalMode>('onboarding');
   isShiftsRoute = signal(false);
   manualCollapse = signal<boolean | null>(null);
 
@@ -617,6 +676,16 @@ export class OwnerLayoutComponent implements OnInit, OnDestroy {
     return name.slice(0, 2).toUpperCase() || 'OW';
   });
 
+  userEmail = computed(() => this.authService.currentUser()?.email || '');
+  hasVerifiedEmail = computed(
+    () => !!this.authService.currentUser()?.emailVerified && !!this.userEmail()
+  );
+  emailButtonTooltip = computed(() =>
+    this.hasVerifiedEmail()
+      ? `Correo verificado: ${this.userEmail()} (clic para cambiar)`
+      : 'Agregar correo para notificaciones'
+  );
+
   ngOnInit(): void {
     this.presenceService.start();
     this.syncRouteState(this.router.url);
@@ -626,6 +695,26 @@ export class OwnerLayoutComponent implements OnInit, OnDestroy {
         takeUntilDestroyed(this.destroyRef)
       )
       .subscribe(e => this.syncRouteState(e.urlAfterRedirects));
+
+    if (this.authService.currentUser()?.shouldPromptEmail) {
+      this.emailModalMode.set('onboarding');
+      this.showEmailModal.set(true);
+    } else {
+      this.authService
+        .refreshEmailStatus()
+        .pipe(takeUntilDestroyed(this.destroyRef))
+        .subscribe({
+          next: res => {
+            if (res.data?.should_prompt_email && !this.showEmailModal()) {
+              this.emailModalMode.set('onboarding');
+              this.showEmailModal.set(true);
+            }
+          },
+          error: () => {
+            // Silencioso: no interrumpe la carga del panel
+          }
+        });
+    }
   }
 
   private syncRouteState(url: string): void {
@@ -640,8 +729,12 @@ export class OwnerLayoutComponent implements OnInit, OnDestroy {
     this.manualCollapse.set(!this.isCompactLayout());
   }
 
+  openManageEmailModal(): void {
+    this.emailModalMode.set('manage');
+    this.showEmailModal.set(true);
+  }
+
   ngOnDestroy(): void {
-    // Mantiene el heartbeat si navega a /home/tickets; solo se detiene en logout
   }
 
   confirmLogout(): void {
