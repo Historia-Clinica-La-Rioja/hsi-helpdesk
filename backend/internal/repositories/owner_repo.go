@@ -1387,8 +1387,12 @@ func (r *ownerRepository) GetTicketDetail(ticketID primitive.ObjectID) (*models.
 		return nil, err
 	}
 
-	// Eventos históricos ordenados cronológicamente
-	evCur, err := r.eventsCol.Find(ctx, bson.M{"ticket_id": ticketID}, options.Find().SetSort(bson.D{{Key: "created_at", Value: 1}}))
+	// Eventos históricos ordenados cronológicamente (excluyendo eventos cancelados heredados)
+	evCur, err := r.eventsCol.Find(
+		ctx,
+		bson.M{"ticket_id": ticketID, "event_type": bson.M{"$ne": "TRANSFER_CANCELLED"}},
+		options.Find().SetSort(bson.D{{Key: "created_at", Value: 1}}),
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -1578,27 +1582,37 @@ func (r *ownerRepository) ListTransfers(page, limit int, from, to *time.Time, ag
 	}
 	userMap := r.fetchUserMap(ctx, setToSlice(userIDSet))
 
-	// Total histórico de transferencias de cada ticket en esta página
-	countPipe := mongo.Pipeline{
-		{{Key: "$match", Value: bson.M{
+	// Total histórico de transferencias y participantes por cada ticket en esta página
+	tCountMap := make(map[primitive.ObjectID]int)
+	tParticipantsMap := make(map[primitive.ObjectID]map[primitive.ObjectID]struct{})
+	if len(ticketIDSet) > 0 {
+		if allTrCur, err := r.eventsCol.Find(ctx, bson.M{
 			"event_type": models.EventTransferCompleted,
 			"ticket_id":  bson.M{"$in": setToSlice(ticketIDSet)},
-		}}},
-		{{Key: "$group", Value: bson.M{"_id": "$ticket_id", "count": bson.M{"$sum": 1}}}},
-	}
-	tCountMap := make(map[primitive.ObjectID]int)
-	if cCur, err := r.eventsCol.Aggregate(ctx, countPipe); err == nil {
-		var rows []struct {
-			TicketID primitive.ObjectID `bson:"_id"`
-			Count    int                `bson:"count"`
-		}
-		if err := cCur.All(ctx, &rows); err == nil {
-			for _, row := range rows {
-				tCountMap[row.TicketID] = row.Count
+		}); err == nil {
+			var allTrEvents []models.TicketEvent
+			if err := allTrCur.All(ctx, &allTrEvents); err == nil {
+				for _, trEv := range allTrEvents {
+					tCountMap[trEv.TicketID]++
+					if tParticipantsMap[trEv.TicketID] == nil {
+						tParticipantsMap[trEv.TicketID] = make(map[primitive.ObjectID]struct{})
+					}
+					fromID := trEv.ActorID
+					if trEv.FromAgentID != nil {
+						fromID = *trEv.FromAgentID
+					}
+					tParticipantsMap[trEv.TicketID][fromID] = struct{}{}
+					userIDSet[fromID] = struct{}{}
+					if trEv.ToAgentID != nil {
+						tParticipantsMap[trEv.TicketID][*trEv.ToAgentID] = struct{}{}
+						userIDSet[*trEv.ToAgentID] = struct{}{}
+					}
+				}
 			}
+			allTrCur.Close(ctx)
 		}
-		cCur.Close(ctx)
 	}
+	userMap = r.fetchUserMap(ctx, setToSlice(userIDSet))
 
 	items := make([]models.OwnerTransferRecord, 0, len(events))
 	for _, ev := range events {
@@ -1627,6 +1641,14 @@ func (r *ownerRepository) ListTransfers(page, limit int, from, to *time.Time, ag
 			toRef = makeAgentRef(*ev.ToAgentID, userMap[*ev.ToAgentID])
 		}
 
+		parts := make([]models.OwnerAgentRef, 0, len(tParticipantsMap[ev.TicketID]))
+		for aid := range tParticipantsMap[ev.TicketID] {
+			parts = append(parts, *makeAgentRef(aid, userMap[aid]))
+		}
+		sort.Slice(parts, func(i, j int) bool {
+			return parts[i].Name < parts[j].Name
+		})
+
 		items = append(items, models.OwnerTransferRecord{
 			ID:                  ev.ID.Hex(),
 			TicketID:            ev.TicketID.Hex(),
@@ -1637,6 +1659,7 @@ func (r *ownerRepository) ListTransfers(page, limit int, from, to *time.Time, ag
 			ToAgent:             toRef,
 			CurrentAssigned:     currentAssigned,
 			ResolvedBy:          resolvedBy,
+			ParticipatingAgents: parts,
 			Reason:              ev.Reason,
 			CreatedAt:           ev.CreatedAt,
 		})
@@ -1677,7 +1700,6 @@ func (r *ownerRepository) GetTransferStats(from, to *time.Time) (*models.OwnerTr
 	match := mergeDateFilter(bson.M{
 		"event_type": bson.M{"$in": []string{
 			models.EventTransferCompleted,
-			models.EventTransferCancelled,
 			models.EventTransferFailed,
 		}},
 	}, "created_at", from, to)
@@ -1702,7 +1724,7 @@ func (r *ownerRepository) GetTransferStats(from, to *time.Time) (*models.OwnerTr
 	ticketParticipants := make(map[primitive.ObjectID]map[primitive.ObjectID]struct{})
 	dayCounts := make(map[string]int64)
 
-	var totalEffective, totalCancelled, totalFailed int64
+	var totalEffective, totalFailed int64
 
 	ensureAgentStat := func(id primitive.ObjectID) *models.AgentTransferStat {
 		userIDSet[id] = struct{}{}
@@ -1740,12 +1762,6 @@ func (r *ownerRepository) GetTransferStats(from, to *time.Time) (*models.OwnerTr
 			}
 			ticketTransferCounts[ev.TicketID]++
 			dayCounts[ev.CreatedAt.UTC().Format("2006-01-02")]++
-
-		case models.EventTransferCancelled:
-			totalCancelled++
-			st := ensureAgentStat(fromID)
-			st.CancelledAttempts++
-			st.ButtonUsesTotal++
 
 		case models.EventTransferFailed:
 			totalFailed++
@@ -1859,7 +1875,6 @@ func (r *ownerRepository) GetTransferStats(from, to *time.Time) (*models.OwnerTr
 
 	return &models.OwnerTransferStatsResponse{
 		TotalEffectiveTransfers: totalEffective,
-		TotalCancelledAttempts:  totalCancelled,
 		TotalFailedAttempts:     totalFailed,
 		MostUsingAgents:         mostUsing,
 		LeastUsingAgents:        leastUsing,
@@ -2013,12 +2028,6 @@ func (r *ownerRepository) GetAgentsMonitoring(from, to *time.Time) ([]models.Own
 						}
 					}
 
-				case models.EventTransferCancelled:
-					if st, ok := statsMap[ev.ActorID]; ok {
-						st.TransferCancelled++
-						st.TransferButtonUses++
-					}
-
 				case models.EventTransferFailed:
 					if st, ok := statsMap[ev.ActorID]; ok {
 						st.TransferFailed++
@@ -2132,6 +2141,7 @@ func (r *ownerRepository) GetAgentActivity(agentID primitive.ObjectID, from, to 
 
 	// Últimos eventos históricos del agente
 	eFilter := mergeDateFilter(bson.M{
+		"event_type": bson.M{"$ne": "TRANSFER_CANCELLED"},
 		"$or": []bson.M{
 			{"actor_id": agentID},
 			{"from_agent_id": agentID},

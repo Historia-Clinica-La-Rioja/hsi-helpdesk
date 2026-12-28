@@ -740,15 +740,14 @@ func (s *ticketService) RecordTransferAttempt(
 		return nil
 	}
 
-	eventType := models.EventTransferCancelled
-	if strings.EqualFold(status, "failed") {
-		eventType = models.EventTransferFailed
+	if !strings.EqualFold(strings.TrimSpace(status), "failed") {
+		return nil
 	}
 
 	fromAgent := userObjectID
 	return s.eventRepo.InsertTicketEvent(&models.TicketEvent{
 		TicketID:    ticketID,
-		EventType:   eventType,
+		EventType:   models.EventTransferFailed,
 		ActorID:     userObjectID,
 		ActorRole:   roleLower,
 		FromAgentID: &fromAgent,

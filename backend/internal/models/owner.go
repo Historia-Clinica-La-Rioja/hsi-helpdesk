@@ -149,17 +149,18 @@ type OwnerTicketDetail struct {
 }
 
 type OwnerTransferRecord struct {
-	ID                  string         `json:"id"`
-	TicketID            string         `json:"ticket_id"`
-	TicketTitle         string         `json:"ticket_title"`
-	TicketStatus        string         `json:"ticket_status"`
-	TicketTransferTotal int            `json:"ticket_transfer_total"`
-	FromAgent           *OwnerAgentRef `json:"from_agent,omitempty"`
-	ToAgent             *OwnerAgentRef `json:"to_agent,omitempty"`
-	CurrentAssigned     *OwnerAgentRef `json:"current_assigned,omitempty"`
-	ResolvedBy          *OwnerAgentRef `json:"resolved_by,omitempty"`
-	Reason              string         `json:"reason,omitempty"`
-	CreatedAt           time.Time      `json:"created_at"`
+	ID                  string          `json:"id"`
+	TicketID            string          `json:"ticket_id"`
+	TicketTitle         string          `json:"ticket_title"`
+	TicketStatus        string          `json:"ticket_status"`
+	TicketTransferTotal int             `json:"ticket_transfer_total"`
+	FromAgent           *OwnerAgentRef  `json:"from_agent,omitempty"`
+	ToAgent             *OwnerAgentRef  `json:"to_agent,omitempty"`
+	CurrentAssigned     *OwnerAgentRef  `json:"current_assigned,omitempty"`
+	ResolvedBy          *OwnerAgentRef  `json:"resolved_by,omitempty"`
+	ParticipatingAgents []OwnerAgentRef `json:"participating_agents"`
+	Reason              string          `json:"reason,omitempty"`
+	CreatedAt           time.Time       `json:"created_at"`
 }
 
 type OwnerTransferListResponse struct {
@@ -171,14 +172,13 @@ type OwnerTransferListResponse struct {
 }
 
 type AgentTransferStat struct {
-	AgentID              string `json:"agent_id"`
-	AgentName            string `json:"agent_name"`
-	Username             string `json:"username"`
-	TransfersSent        int64  `json:"transfers_sent"`
-	TransfersReceived    int64  `json:"transfers_received"`
-	ButtonUsesTotal      int64  `json:"button_uses_total"`
-	CancelledAttempts    int64  `json:"cancelled_attempts"`
-	FailedAttempts       int64  `json:"failed_attempts"`
+	AgentID           string `json:"agent_id"`
+	AgentName         string `json:"agent_name"`
+	Username          string `json:"username"`
+	TransfersSent     int64  `json:"transfers_sent"`
+	TransfersReceived int64  `json:"transfers_received"`
+	ButtonUsesTotal   int64  `json:"button_uses_total"`
+	FailedAttempts    int64  `json:"failed_attempts"`
 }
 
 type TicketTransferStat struct {
@@ -199,7 +199,6 @@ type TransferPairStat struct {
 
 type OwnerTransferStatsResponse struct {
 	TotalEffectiveTransfers int64                `json:"total_effective_transfers"`
-	TotalCancelledAttempts  int64                `json:"total_cancelled_attempts"`
 	TotalFailedAttempts     int64                `json:"total_failed_attempts"`
 	MostUsingAgents         []AgentTransferStat  `json:"most_using_agents"`
 	LeastUsingAgents        []AgentTransferStat  `json:"least_using_agents"`
@@ -225,7 +224,6 @@ type OwnerAgentMonitor struct {
 	TransferredOutTickets int64      `json:"transferred_out_tickets"`
 	TransferredInTickets  int64      `json:"transferred_in_tickets"`
 	TransferButtonUses    int64      `json:"transfer_button_uses"`
-	TransferCancelled     int64      `json:"transfer_cancelled"`
 	TransferFailed        int64      `json:"transfer_failed"`
 	AvgResolutionSeconds  int64      `json:"avg_resolution_seconds"`
 }

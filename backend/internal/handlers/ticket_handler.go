@@ -51,7 +51,7 @@ type ChangeTicketPriorityRequest struct {
 }
 
 type TransferAttemptRequest struct {
-	Status     string `json:"status" binding:"required"` // "cancelled" | "failed"
+	Status     string `json:"status" binding:"required"` // "failed"
 	Reason     string `json:"reason"`
 	AssignedTo string `json:"assigned_to"`
 }

@@ -136,6 +136,7 @@ export interface OwnerTransferRecord {
   to_agent?: OwnerAgentRef;
   current_assigned?: OwnerAgentRef;
   resolved_by?: OwnerAgentRef;
+  participating_agents?: OwnerAgentRef[];
   reason?: string;
   created_at: string;
 }
@@ -164,7 +165,6 @@ export interface AgentTransferStat {
   transfers_sent: number;
   transfers_received: number;
   button_uses_total: number;
-  cancelled_attempts: number;
   failed_attempts: number;
 }
 
@@ -186,7 +186,6 @@ export interface TransferPairStat {
 
 export interface OwnerTransferStatsResponse {
   total_effective_transfers: number;
-  total_cancelled_attempts: number;
   total_failed_attempts: number;
   most_using_agents: AgentTransferStat[];
   least_using_agents: AgentTransferStat[];
@@ -212,7 +211,6 @@ export interface OwnerAgentMonitor {
   transferred_out_tickets: number;
   transferred_in_tickets: number;
   transfer_button_uses: number;
-  transfer_cancelled: number;
   transfer_failed: number;
   avg_resolution_seconds: number;
 }

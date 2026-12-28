@@ -3228,15 +3228,8 @@ export class TicketsTabComponent implements OnInit {
   }
 
   onCancelTransferModal(): void {
-  const ticket = this.ticketToTransfer();
-  if (ticket && !this.isTransferring()) {
-    this.ticketService
-      .recordTransferAttempt(ticket.id, 'cancelled')
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({ error: () => {} });
+    this.closeTransferModal();
   }
-  this.closeTransferModal();
-}
 
   onConfirmTransfer(payload: { agentId: string; reason: string }): void {
     if (this.isTransferring()) return;
