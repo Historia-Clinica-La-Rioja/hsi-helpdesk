@@ -2722,6 +2722,52 @@ func (r *ownerRepository) CountActiveOwners() (int64, error) {
 	return r.usersCol.CountDocuments(ctx, filter)
 }
 
+func nextUsersHSIID(ctx context.Context, col *mongo.Collection) int32 {
+	var doc struct {
+		ID int64 `bson:"id"`
+	}
+	err := col.FindOne(
+		ctx,
+		bson.M{"id": bson.M{"$type": []string{"int", "long"}}},
+		options.FindOne().SetSort(bson.D{{Key: "id", Value: -1}}).SetProjection(bson.M{"id": 1}),
+	).Decode(&doc)
+	if err != nil || doc.ID < 0 || doc.ID >= math.MaxInt32-1 {
+		return 1
+	}
+	return int32(doc.ID) + 1
+}
+
+func buildUsersHSIInsertDoc(user *models.User, hsiID int32, now time.Time) bson.M {
+	var passwordVal any = nil
+	if user.Password != nil {
+		passwordVal = *user.Password
+	}
+
+	doc := bson.M{
+		"_id":                   user.ID,
+		"id":                    hsiID,
+		"username":              user.Username,
+		"first_name":            user.FirstName,
+		"last_name":             user.LastName,
+		"identification_number": user.DNI,
+		"role":                  user.Role,
+		"enable":                user.IsActive,
+		"deleted":               false,
+		"password":              passwordVal,
+		"created_on":            now,
+		"updated_on":            now,
+		"created_at":            now,
+		"updated_at":            now,
+	}
+	if strings.TrimSpace(user.MiddleNames) != "" {
+		doc["middle_names"] = strings.TrimSpace(user.MiddleNames)
+	}
+	if strings.TrimSpace(user.Specialization) != "" {
+		doc["specialization"] = strings.TrimSpace(user.Specialization)
+	}
+	return doc
+}
+
 func (r *ownerRepository) CreateUser(user *models.User) (*models.User, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), defaultTimeout)
 	defer cancel()
@@ -2729,12 +2775,21 @@ func (r *ownerRepository) CreateUser(user *models.User) (*models.User, error) {
 	if user.ID.IsZero() {
 		user.ID = primitive.NewObjectID()
 	}
+	hsiID := int32(user.HSIID)
+	if hsiID <= 0 {
+		hsiID = nextUsersHSIID(ctx, r.usersCol)
+		user.HSIID = int(hsiID)
+	}
+
 	now := time.Now().UTC()
+	user.CreatedOn = &now
+	user.UpdatedOn = &now
 	user.CreatedAt = &now
 	user.UpdatedAt = &now
-// --- Estadísticas FAQ separadas  --
+	user.Deleted = false
 
-	if _, err := r.usersCol.InsertOne(ctx, user); err != nil {
+	doc := buildUsersHSIInsertDoc(user, hsiID, now)
+	if _, err := r.usersCol.InsertOne(ctx, doc); err != nil {
 		return nil, err
 	}
 	return user, nil
@@ -2753,7 +2808,9 @@ func (r *ownerRepository) UpdateUser(id primitive.ObjectID, setFields bson.M) (*
 	ctx, cancel := context.WithTimeout(context.Background(), defaultTimeout)
 	defer cancel()
 
-	setFields["updated_at"] = time.Now().UTC()
+	now := time.Now().UTC()
+	setFields["updated_at"] = now
+	setFields["updated_on"] = now
 	update := buildUserUpdateDoc(setFields)
 	if _, err := r.usersCol.UpdateOne(ctx, bson.M{"_id": id}, update); err != nil {
 		return nil, err
@@ -2768,10 +2825,12 @@ func (r *ownerRepository) SoftDeleteUser(id primitive.ObjectID) error {
 	now := time.Now().UTC()
 	update := bson.M{
 		"$set": bson.M{
+			"deleted":              true,
 			"deleted_at":           now,
 			"enable":               false,
 			"is_online_forced_off": true,
 			"updated_at":           now,
+			"updated_on":           now,
 		},
 	}
 	_, err := r.usersCol.UpdateOne(ctx, bson.M{"_id": id}, update)
@@ -3386,6 +3445,8 @@ func toOwnerUserDTO(u *models.User, now time.Time) models.OwnerUserDTO {
 	createdAt := u.ID.Timestamp()
 	if u.CreatedAt != nil && !u.CreatedAt.IsZero() {
 		createdAt = *u.CreatedAt
+	} else if u.CreatedOn != nil && !u.CreatedOn.IsZero() {
+		createdAt = *u.CreatedOn
 	}
 	return models.OwnerUserDTO{
 		ID:             u.ID.Hex(),

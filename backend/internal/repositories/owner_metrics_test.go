@@ -285,3 +285,38 @@ func TestToOwnerUserDTO_HasPassword(t *testing.T) {
 		t.Fatalf("expected HasPassword=false when password is blank")
 	}
 }
+
+func TestBuildUsersHSIInsertDoc_SatisfiesSchema(t *testing.T) {
+	now := time.Date(2026, 12, 28, 15, 0, 0, 0, time.UTC)
+	u := &models.User{
+		ID:        primitive.NewObjectID(),
+		Username:  "nuevo.usuario",
+		FirstName: "Julieta",
+		LastName:  "Zapata",
+		Role:      models.RoleUser,
+		IsActive:  true,
+		DNI:       "",
+		Password:  nil,
+	}
+
+	doc := buildUsersHSIInsertDoc(u, 42, now)
+	required := []string{
+		"_id", "created_on", "deleted", "enable", "first_name",
+		"id", "identification_number", "last_name", "password",
+		"role", "updated_on", "username",
+	}
+	for _, field := range required {
+		if _, ok := doc[field]; !ok {
+			t.Fatalf("missing required UsersHSI field %q in %+v", field, doc)
+		}
+	}
+	if _, ok := doc["id"].(int32); !ok {
+		t.Fatalf("expected id to be int32 for BSON int validation, got %T", doc["id"])
+	}
+	if doc["password"] != nil {
+		t.Fatalf("expected explicit nil password when unset, got %v", doc["password"])
+	}
+	if doc["deleted"] != false {
+		t.Fatalf("expected deleted=false, got %v", doc["deleted"])
+	}
+}

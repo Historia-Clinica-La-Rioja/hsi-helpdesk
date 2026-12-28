@@ -112,8 +112,20 @@ func (r *userRepository) Create(user *models.User) (*models.User, error) {
 	if user.ID.IsZero() {
 		user.ID = primitive.NewObjectID()
 	}
+	hsiID := int32(user.HSIID)
+	if hsiID <= 0 {
+		hsiID = nextUsersHSIID(ctx, r.collection)
+		user.HSIID = int(hsiID)
+	}
+	now := time.Now().UTC()
+	user.CreatedOn = &now
+	user.UpdatedOn = &now
+	user.CreatedAt = &now
+	user.UpdatedAt = &now
+	user.Deleted = false
 
-	if _, err := r.collection.InsertOne(ctx, user); err != nil {
+	doc := buildUsersHSIInsertDoc(user, hsiID, now)
+	if _, err := r.collection.InsertOne(ctx, doc); err != nil {
 		return nil, err
 	}
 	return user, nil

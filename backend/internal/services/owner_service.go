@@ -353,6 +353,8 @@ func buildOwnerUserDTO(u *models.User) models.OwnerUserDTO {
 	createdAt := u.ID.Timestamp()
 	if u.CreatedAt != nil && !u.CreatedAt.IsZero() {
 		createdAt = *u.CreatedAt
+	} else if u.CreatedOn != nil && !u.CreatedOn.IsZero() {
+		createdAt = *u.CreatedOn
 	}
 	fullName := strings.TrimSpace(u.FirstName + " " + u.LastName)
 	if fullName == "" {
