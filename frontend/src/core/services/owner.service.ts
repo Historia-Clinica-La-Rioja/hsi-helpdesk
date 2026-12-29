@@ -10,6 +10,25 @@ export interface DailyCount {
 export interface NamedCount {
   name: string;
   count: number;
+  type?: 'CAPS' | 'Hospital' | 'Otro' | string;
+}
+
+export interface OwnerTopUserStat {
+  id: string;
+  name: string;
+  username: string;
+  institution: string;
+  count: number;
+}
+
+export interface UserResolutionPerspective {
+  first_response_resolved: number;
+  first_response_resolved_pct: number;
+  required_reopen: number;
+  required_reopen_pct: number;
+  closed_without_user_reply: number;
+  closed_without_user_reply_pct: number;
+  avg_messages_to_resolution: number;
 }
 
 export interface OwnerAgentRef {
@@ -24,6 +43,9 @@ export interface OwnerDashboard {
   pending_reply_tickets: number;
   in_progress_tickets: number;
   transferred_tickets: number;
+  reopened_tickets: number;
+  global_resolution_rate: number;
+  avg_tickets_per_day: number;
   total_transfers: number;
   total_agents: number;
   online_agents: number;
@@ -33,6 +55,9 @@ export interface OwnerDashboard {
   tickets_by_day: DailyCount[];
   transfers_by_day: DailyCount[];
   top_institutions: NamedCount[];
+  institution_types: NamedCount[];
+  top_users: OwnerTopUserStat[];
+  user_resolution: UserResolutionPerspective;
 }
 
 export interface OwnerTicketSummary {
@@ -41,6 +66,7 @@ export interface OwnerTicketSummary {
   institution: string;
   priority: string;
   status: string;
+  tags: string[];
   creator_id: string;
   creator_name: string;
   creator_username: string;
@@ -49,10 +75,20 @@ export interface OwnerTicketSummary {
   assigned_agent?: OwnerAgentRef;
   resolved_by_agent?: OwnerAgentRef;
   resolved_at?: string;
+  reopened_at?: string;
   resolution_seconds?: number;
   transfer_count: number;
   has_agent_response: boolean;
   participating_agents: OwnerAgentRef[];
+}
+
+export interface DailyStatusCount {
+  date: string;
+  resuelto: number;
+  transferido: number;
+  reabierto: number;
+  en_progreso: number;
+  abierto: number;
 }
 
 export interface OwnerTicketListResponse {
@@ -61,6 +97,7 @@ export interface OwnerTicketListResponse {
   page: number;
   limit: number;
   total_pages: number;
+  daily_by_status?: DailyStatusCount[];
 }
 
 export interface OwnerTicketMessage {
@@ -99,13 +136,13 @@ export interface OwnerTransferRecord {
   to_agent?: OwnerAgentRef;
   current_assigned?: OwnerAgentRef;
   resolved_by?: OwnerAgentRef;
+  participating_agents?: OwnerAgentRef[];
   reason?: string;
   created_at: string;
 }
 
 export interface OwnerTicketDetail extends OwnerTicketSummary {
   description: string;
-  tags: string[];
   attachments: string[];
   transfer_reason?: string;
   messages: OwnerTicketMessage[];
@@ -128,7 +165,6 @@ export interface AgentTransferStat {
   transfers_sent: number;
   transfers_received: number;
   button_uses_total: number;
-  cancelled_attempts: number;
   failed_attempts: number;
 }
 
@@ -150,7 +186,6 @@ export interface TransferPairStat {
 
 export interface OwnerTransferStatsResponse {
   total_effective_transfers: number;
-  total_cancelled_attempts: number;
   total_failed_attempts: number;
   most_using_agents: AgentTransferStat[];
   least_using_agents: AgentTransferStat[];
@@ -166,24 +201,59 @@ export interface OwnerAgentMonitor {
   username: string;
   role: string;
   specialization: string;
+  institutions?: string[];
   is_active: boolean;
   is_online: boolean;
   last_activity_at?: string;
   assigned_tickets: number;
   attended_tickets: number;
   resolved_tickets: number;
+  reopened_tickets: number;
   transferred_out_tickets: number;
   transferred_in_tickets: number;
+  transfer_rate?: number;
   transfer_button_uses: number;
-  transfer_cancelled: number;
   transfer_failed: number;
   avg_resolution_seconds: number;
+}
+
+export interface HourlyActivityBucket {
+  hour: number;
+  label: string;
+  count: number;
+}
+
+export interface TimeSlotActivityStat {
+  slot: string;
+  count: number;
+  percentage: number;
+}
+
+export interface InactivityPeriod {
+  start_at: string;
+  end_at: string;
+  duration_seconds: number;
+  is_current?: boolean;
+}
+
+export interface AgentDailyPerformance {
+  date: string;
+  attended: number;
+  resolved: number;
+  transferred_out: number;
 }
 
 export interface OwnerAgentActivityResponse {
   agent: OwnerAgentMonitor;
   recent_tickets: OwnerTicketSummary[];
   recent_events: OwnerTicketEventView[];
+  daily_performance?: AgentDailyPerformance[];
+  hourly_distribution?: HourlyActivityBucket[];
+  time_slots?: TimeSlotActivityStat[];
+  inactivity_periods?: InactivityPeriod[];
+  total_inactive_seconds?: number;
+  longest_gap_seconds?: number;
+  current_idle_seconds?: number;
 }
 
 export interface OwnerAgentRankingResponse {
@@ -202,6 +272,7 @@ export interface OwnerUserDTO {
   role: string;
   dni?: string;
   specialization?: string;
+  has_password?: boolean;
   is_active: boolean;
   is_online: boolean;
   last_seen_at?: string;
@@ -250,6 +321,12 @@ export interface FaqFrequencyItem {
   original_questions: string[];
 }
 
+export interface TagStatItem {
+  tag: string;
+  count: number;
+  percentage: number;
+}
+
 export interface OwnerFaqStatsResponse {
   source: string;
   period: string;
@@ -259,6 +336,7 @@ export interface OwnerFaqStatsResponse {
   unique_groups: number;
   ranking: FaqFrequencyItem[];
   evolution_by_day: DailyCount[];
+  tag_ranking?: TagStatItem[];
 }
 
 export interface PeriodQuery {
@@ -291,6 +369,7 @@ export class OwnerService {
     page?: number;
     limit?: number;
     status?: string;
+    tag?: string;
     search?: string;
     unassigned?: boolean;
     unanswered?: boolean;
@@ -301,6 +380,7 @@ export class OwnerService {
     if (filters.page) params = params.set('page', String(filters.page));
     if (filters.limit) params = params.set('limit', String(filters.limit));
     if (filters.status) params = params.set('status', filters.status);
+    if (filters.tag) params = params.set('tag', filters.tag);
     if (filters.search) params = params.set('search', filters.search);
     if (filters.unassigned) params = params.set('unassigned', 'true');
     if (filters.unanswered) params = params.set('unanswered', 'true');
@@ -338,15 +418,24 @@ export class OwnerService {
     });
   }
 
-  listAgents(query?: PeriodQuery): Observable<OwnerAgentMonitor[]> {
-    return this.http.get<OwnerAgentMonitor[]>(`${this.baseUrl}/agents`, {
-      params: this.buildPeriodParams(query)
-    });
+  listAgents(query?: PeriodQuery & { institution?: string }): Observable<OwnerAgentMonitor[]> {
+    let params = this.buildPeriodParams(query);
+    if (query?.institution) {
+      params = params.set('institution', query.institution);
+    }
+    return this.http.get<OwnerAgentMonitor[]>(`${this.baseUrl}/agents`, { params });
   }
 
-  getAgentActivity(agentId: string, query?: PeriodQuery): Observable<OwnerAgentActivityResponse> {
+  getAgentActivity(
+    agentId: string,
+    query?: PeriodQuery & { institution?: string }
+  ): Observable<OwnerAgentActivityResponse> {
+    let params = this.buildPeriodParams(query);
+    if (query?.institution) {
+      params = params.set('institution', query.institution);
+    }
     return this.http.get<OwnerAgentActivityResponse>(`${this.baseUrl}/agents/${agentId}/activity`, {
-      params: this.buildPeriodParams(query)
+      params
     });
   }
 

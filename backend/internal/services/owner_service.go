@@ -19,8 +19,8 @@ type OwnerService interface {
 	GetTicketDetail(ticketID primitive.ObjectID) (*models.OwnerTicketDetail, error)
 	ListTransfers(page, limit int, from, to *time.Time, agentID, ticketID *primitive.ObjectID) (*models.OwnerTransferListResponse, error)
 	GetTransferStats(from, to *time.Time) (*models.OwnerTransferStatsResponse, error)
-	GetAgentsMonitoring(from, to *time.Time) ([]models.OwnerAgentMonitor, error)
-	GetAgentActivity(agentID primitive.ObjectID, from, to *time.Time) (*models.OwnerAgentActivityResponse, error)
+	GetAgentsMonitoring(from, to *time.Time, institutionID *primitive.ObjectID) ([]models.OwnerAgentMonitor, error)
+	GetAgentActivity(agentID primitive.ObjectID, from, to *time.Time, institutionID *primitive.ObjectID) (*models.OwnerAgentActivityResponse, error)
 	GetAgentRanking(from, to *time.Time) (*models.OwnerAgentRankingResponse, error)
 	ListUsers(page, limit int, role, search string) (*models.OwnerUserListResponse, error)
 	CreateUser(actorID primitive.ObjectID, req models.CreateOwnerUserRequest) (*models.OwnerUserDTO, error)
@@ -70,16 +70,16 @@ func (s *ownerService) GetTransferStats(from, to *time.Time) (*models.OwnerTrans
 	return s.repo.GetTransferStats(from, to)
 }
 
-func (s *ownerService) GetAgentsMonitoring(from, to *time.Time) ([]models.OwnerAgentMonitor, error) {
-	return s.repo.GetAgentsMonitoring(from, to)
+func (s *ownerService) GetAgentsMonitoring(from, to *time.Time, institutionID *primitive.ObjectID) ([]models.OwnerAgentMonitor, error) {
+	return s.repo.GetAgentsMonitoring(from, to, institutionID)
 }
 
-func (s *ownerService) GetAgentActivity(agentID primitive.ObjectID, from, to *time.Time) (*models.OwnerAgentActivityResponse, error) {
-	return s.repo.GetAgentActivity(agentID, from, to)
+func (s *ownerService) GetAgentActivity(agentID primitive.ObjectID, from, to *time.Time, institutionID *primitive.ObjectID) (*models.OwnerAgentActivityResponse, error) {
+	return s.repo.GetAgentActivity(agentID, from, to, institutionID)
 }
 
 func (s *ownerService) GetAgentRanking(from, to *time.Time) (*models.OwnerAgentRankingResponse, error) {
-	agents, err := s.repo.GetAgentsMonitoring(from, to)
+	agents, err := s.repo.GetAgentsMonitoring(from, to, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -144,6 +144,9 @@ func (s *ownerService) CreateUser(actorID primitive.ObjectID, req models.CreateO
 		hashStr := string(hash)
 		passwordPtr = &hashStr
 	} else if rawPassword != "" {
+		if len(rawPassword) < 6 {
+			return nil, errors.New("la contraseña debe tener al menos 6 caracteres")
+		}
 		hash, err := bcrypt.GenerateFromPassword([]byte(rawPassword), bcrypt.DefaultCost)
 		if err != nil {
 			return nil, errors.New("error procesando la contraseña")
@@ -350,6 +353,8 @@ func buildOwnerUserDTO(u *models.User) models.OwnerUserDTO {
 	createdAt := u.ID.Timestamp()
 	if u.CreatedAt != nil && !u.CreatedAt.IsZero() {
 		createdAt = *u.CreatedAt
+	} else if u.CreatedOn != nil && !u.CreatedOn.IsZero() {
+		createdAt = *u.CreatedOn
 	}
 	fullName := strings.TrimSpace(u.FirstName + " " + u.LastName)
 	if fullName == "" {
@@ -365,6 +370,7 @@ func buildOwnerUserDTO(u *models.User) models.OwnerUserDTO {
 		Role:           u.Role,
 		DNI:            u.DNI,
 		Specialization: u.Specialization,
+		HasPassword:    u.Password != nil && strings.TrimSpace(*u.Password) != "",
 		IsActive:       u.IsActive,
 		IsOnline:       isOnline,
 		LastSeenAt:     u.LastSeenAt,

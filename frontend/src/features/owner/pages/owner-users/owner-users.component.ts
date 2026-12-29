@@ -146,19 +146,19 @@ import { getRoleLabel } from '../../owner-format.utils';
             </button>
           </div>
 
-          <form class="form-body" (submit)="submitForm($event)">
+          <form class="form-body" (submit)="submitForm($event)" autocomplete="off">
             <div class="form-grid">
               <div class="field">
-                <label>Nombre *</label>
-                <input type="text" [(ngModel)]="form.first_name" name="first_name" required />
+                <label>Nombre {{ editingUser() ? '' : '*' }}</label>
+                <input type="text" [(ngModel)]="form.first_name" name="first_name" [required]="!editingUser()" />
               </div>
               <div class="field">
-                <label>Apellido *</label>
-                <input type="text" [(ngModel)]="form.last_name" name="last_name" required />
+                <label>Apellido {{ editingUser() ? '' : '*' }}</label>
+                <input type="text" [(ngModel)]="form.last_name" name="last_name" [required]="!editingUser()" />
               </div>
               <div class="field full">
                 <label>Usuario / Email *</label>
-                <input type="text" [(ngModel)]="form.username" name="username" required />
+                <input type="text" [(ngModel)]="form.username" name="username" autocomplete="off" required />
               </div>
               <div class="field">
                 <label>Rol *</label>
@@ -174,12 +174,30 @@ import { getRoleLabel } from '../../owner-format.utils';
               </div>
               <div class="field">
                 <label>{{ editingUser() ? 'Nueva contraseña (opcional)' : 'Contraseña' }}</label>
-                <input
-                  type="password"
-                  [(ngModel)]="form.password"
-                  name="password"
-                  [placeholder]="form.role === 'user' ? 'Opcional para usuarios HSI' : 'Mínimo 6 caracteres'"
-                />
+                <div class="password-input-wrap">
+                  <input
+                    [type]="showPassword() ? 'text' : 'password'"
+                    [(ngModel)]="form.password"
+                    name="new_account_password"
+                    autocomplete="new-password"
+                    [placeholder]="form.role === 'user' ? 'Opcional para usuarios HSI' : 'Mínimo 6 caracteres'"
+                  />
+                  <button
+                    type="button"
+                    class="toggle-pwd-btn"
+                    (click)="showPassword.set(!showPassword())"
+                    [title]="showPassword() ? 'Ocultar contraseña' : 'Ver contraseña'"
+                  >
+                    <span class="material-icons">{{ showPassword() ? 'visibility_off' : 'visibility' }}</span>
+                  </button>
+                </div>
+                @if (editingUser(); as eu) {
+                  @if (eu.has_password !== undefined) {
+                    <span class="pwd-hint" [class.configured]="eu.has_password">
+                      {{ eu.has_password ? 'Contraseña configurada (ingresá una nueva para cambiarla)' : 'Sin contraseña configurada' }}
+                    </span>
+                  }
+                }
               </div>
               <div class="field">
                 <label>Especialización (solo agentes)</label>
@@ -291,6 +309,13 @@ import { getRoleLabel } from '../../owner-format.utils';
     .field.full { grid-column: span 2; }
     .field label { font-size: 12px; font-weight: 600; color: #334155; }
     .field input, .field select { height: 38px; border: 1px solid #cbd5e1; border-radius: 8px; padding: 0 10px; font-size: 13px; }
+    .password-input-wrap { position: relative; display: flex; align-items: center; }
+    .password-input-wrap input { width: 100%; padding-right: 36px; }
+    .toggle-pwd-btn { position: absolute; right: 6px; border: none; background: transparent; color: #64748b; cursor: pointer; display: inline-flex; align-items: center; padding: 4px; }
+    .toggle-pwd-btn:hover { color: #0f172a; }
+    .toggle-pwd-btn .material-icons { font-size: 18px; }
+    .pwd-hint { font-size: 11px; color: #b45309; }
+    .pwd-hint.configured { color: #15803d; }
     .checkbox-row { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: #334155; cursor: pointer; }
     .form-error { background: #fef2f2; border: 1px solid #fecaca; color: #b91c1c; padding: 10px 12px; border-radius: 8px; font-size: 12.5px; }
 
@@ -328,6 +353,7 @@ export class OwnerUsersComponent implements OnInit {
 
   showFormModal = signal(false);
   editingUser = signal<OwnerUserDTO | null>(null);
+  showPassword = signal(false);
   saving = signal(false);
   formError = signal<string | null>(null);
 
@@ -385,6 +411,7 @@ export class OwnerUsersComponent implements OnInit {
 
   openCreateModal(): void {
     this.editingUser.set(null);
+    this.showPassword.set(false);
     this.formError.set(null);
     this.form = {
       first_name: '',
@@ -401,6 +428,7 @@ export class OwnerUsersComponent implements OnInit {
 
   openEditModal(user: OwnerUserDTO): void {
     this.editingUser.set(user);
+    this.showPassword.set(false);
     this.formError.set(null);
     const normalizedRole =
       user.role.toLowerCase() === 'owner'
@@ -425,6 +453,7 @@ export class OwnerUsersComponent implements OnInit {
   closeFormModal(): void {
     this.showFormModal.set(false);
     this.editingUser.set(null);
+    this.showPassword.set(false);
     this.formError.set(null);
   }
 
@@ -433,6 +462,17 @@ export class OwnerUsersComponent implements OnInit {
     this.formError.set(null);
 
     const editing = this.editingUser();
+    const rawPassword = (this.form.password || '').trim();
+
+    if (!editing && (this.form.role === 'AGENT' || this.form.role === 'OWNER') && rawPassword.length < 6) {
+      this.formError.set('La contraseña debe tener al menos 6 caracteres para agentes y propietarios.');
+      return;
+    }
+    if (rawPassword && rawPassword.length < 6) {
+      this.formError.set('La contraseña debe tener al menos 6 caracteres.');
+      return;
+    }
+
     this.saving.set(true);
 
     if (!editing) {
@@ -442,7 +482,7 @@ export class OwnerUsersComponent implements OnInit {
         last_name: this.form.last_name.trim(),
         role: this.form.role,
         dni: this.form.dni.trim() || undefined,
-        password: this.form.password.trim() || undefined,
+        password: rawPassword || undefined,
         specialization: this.form.specialization.trim() || undefined,
         is_active: this.form.is_active
       };
@@ -474,8 +514,8 @@ export class OwnerUsersComponent implements OnInit {
       specialization: this.form.specialization.trim(),
       is_active: this.form.is_active
     };
-    if (this.form.password.trim()) {
-      payload.password = this.form.password.trim();
+    if (rawPassword) {
+      payload.password = rawPassword;
     }
 
     this.ownerService
@@ -485,7 +525,12 @@ export class OwnerUsersComponent implements OnInit {
         next: () => {
           this.saving.set(false);
           this.closeFormModal();
-          this.showFeedback('Usuario actualizado correctamente.', false);
+          this.showFeedback(
+            rawPassword
+              ? 'Usuario y contraseña actualizados correctamente.'
+              : 'Usuario actualizado correctamente.',
+            false
+          );
           this.loadUsers();
         },
         error: err => {
