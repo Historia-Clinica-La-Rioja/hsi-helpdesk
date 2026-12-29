@@ -3,6 +3,18 @@ import { HttpClient, HttpParams } from '@angular/common/http';
 import { Observable } from 'rxjs';
 
 export type ShiftAlertType = 'HIGH_LOAD' | 'LOW_RESOLUTION';
+export type ShiftRecurrenceFrequency = 'none' | 'daily' | 'weekdays' | 'weekly' | 'monthly';
+export type ShiftRecurrenceEndType = 'until' | 'count';
+export type ShiftRecurrenceScope = 'single' | 'following' | 'all';
+
+export interface ShiftRecurrenceRule {
+  frequency: ShiftRecurrenceFrequency;
+  interval: number;
+  daysOfWeek?: number[]; // 0=Dom, 1=Lun, 2=Mar, 3=Mié, 4=Jue, 5=Vie, 6=Sáb
+  endType: ShiftRecurrenceEndType;
+  untilDate?: string; // YYYY-MM-DD
+  count?: number;
+}
 
 export interface ShiftMetrics {
   taken: number;
@@ -24,10 +36,13 @@ export interface ShiftItem {
   durationHours: number;
   specialty: string;
   isRecurring: boolean;
+  recurrenceGroupId?: string;
+  recurrenceRule?: ShiftRecurrenceRule | null;
   internalNotes: string;
-  notifyOnStart: boolean;
   metrics: ShiftMetrics;
   alerts: ShiftAlertType[];
+  createdCount?: number;
+  updatedCount?: number;
 }
 
 export interface ShiftKPIs {
@@ -62,8 +77,8 @@ export interface CreateShiftPayload {
   endTime: string;
   specialty: string;
   isRecurring: boolean;
+  recurrence?: ShiftRecurrenceRule | null;
   internalNotes: string;
-  notifyOnStart: boolean;
 }
 
 export interface UpdateShiftPayload {
@@ -73,8 +88,9 @@ export interface UpdateShiftPayload {
   endTime?: string;
   specialty?: string;
   isRecurring?: boolean;
+  recurrence?: ShiftRecurrenceRule | null;
+  scope?: ShiftRecurrenceScope;
   internalNotes?: string;
-  notifyOnStart?: boolean;
 }
 
 @Injectable({ providedIn: 'root' })
@@ -115,7 +131,16 @@ export class ShiftService {
     return this.http.put<ShiftItem>(`${this.baseUrl}/${id}`, payload);
   }
 
-  deleteShift(id: string): Observable<{ status: string }> {
-    return this.http.delete<{ status: string }>(`${this.baseUrl}/${id}`);
+  deleteShift(
+    id: string,
+    scope: ShiftRecurrenceScope = 'single'
+  ): Observable<{ status: string; deletedCount?: number }> {
+    let params = new HttpParams();
+    if (scope && scope !== 'single') {
+      params = params.set('scope', scope);
+    }
+    return this.http.delete<{ status: string; deletedCount?: number }>(`${this.baseUrl}/${id}`, {
+      params
+    });
   }
 }

@@ -52,12 +52,18 @@ type ShiftServiceConfig struct {
 	Timezone          string
 }
 
+const (
+	maxRecurrenceOccurrences = 180
+	maxRecurrenceHorizonDays = 366
+	maxRecurrenceInterval    = 12
+)
+
 type ShiftService interface {
-	ListShifts(filter models.ShiftFilter) (*models.ShiftListResponse, error)
-	GetShiftByID(id primitive.ObjectID) (*models.ShiftResponse, error)
+	ListShifts(filter models.ShiftFilter, viewer models.ShiftViewer) (*models.ShiftListResponse, error)
+	GetShiftByID(id primitive.ObjectID, viewer models.ShiftViewer) (*models.ShiftResponse, error)
 	CreateShift(actorID primitive.ObjectID, req models.CreateShiftRequest) (*models.ShiftResponse, error)
 	UpdateShift(id primitive.ObjectID, req models.UpdateShiftRequest) (*models.ShiftResponse, error)
-	DeleteShift(id primitive.ObjectID) error
+	DeleteShift(id primitive.ObjectID, scope string) (int, error)
 }
 
 type shiftService struct {
@@ -89,7 +95,7 @@ func NewShiftService(repo repositories.ShiftRepository, cfg ShiftServiceConfig) 
 	}
 }
 
-func (s *shiftService) ListShifts(filter models.ShiftFilter) (*models.ShiftListResponse, error) {
+func (s *shiftService) ListShifts(filter models.ShiftFilter, viewer models.ShiftViewer) (*models.ShiftListResponse, error) {
 	agents, err := s.repo.GetActiveAgents()
 	if err != nil {
 		return nil, err
@@ -151,25 +157,29 @@ func (s *shiftService) ListShifts(filter models.ShiftFilter) (*models.ShiftListR
 
 	for i, sh := range shifts {
 		metrics := computeShiftMetrics(sh.AgentID, windows[i][0], windows[i][1], activity)
-		alerts := s.evaluateAlerts(metrics)
+		alerts := []string{}
+		if viewer.CanViewAlertsFor(sh.AgentID) {
+			alerts = s.evaluateAlerts(metrics)
+		}
 
 		agentOpt := resolveAgentOption(sh.AgentID, agentMap)
 		responses = append(responses, models.ShiftResponse{
-			ID:             sh.ID.Hex(),
-			AgentID:        sh.AgentID.Hex(),
-			AgentName:      agentOpt.Name,
-			AgentShortName: agentOpt.ShortName,
-			AgentColor:     agentOpt.Color,
-			Date:           sh.Date,
-			StartTime:      sh.StartTime,
-			EndTime:        sh.EndTime,
-			DurationHours:  sh.DurationHours,
-			Specialty:      normalizeSpecialtyName(sh.Specialty),
-			IsRecurring:    sh.IsRecurring,
-			InternalNotes:  sh.InternalNotes,
-			NotifyOnStart:  sh.NotifyOnStart,
-			Metrics:        metrics,
-			Alerts:         alerts,
+			ID:                sh.ID.Hex(),
+			AgentID:           sh.AgentID.Hex(),
+			AgentName:         agentOpt.Name,
+			AgentShortName:    agentOpt.ShortName,
+			AgentColor:        agentOpt.Color,
+			Date:              sh.Date,
+			StartTime:         sh.StartTime,
+			EndTime:           sh.EndTime,
+			DurationHours:     sh.DurationHours,
+			Specialty:         normalizeSpecialtyName(sh.Specialty),
+			IsRecurring:       sh.IsRecurring,
+			RecurrenceGroupID: sh.RecurrenceGroupID,
+			RecurrenceRule:    sh.RecurrenceRule,
+			InternalNotes:     sh.InternalNotes,
+			Metrics:           metrics,
+			Alerts:            alerts,
 		})
 
 		totalResolved += metrics.Resolved
@@ -206,7 +216,7 @@ func (s *shiftService) ListShifts(filter models.ShiftFilter) (*models.ShiftListR
 	}, nil
 }
 
-func (s *shiftService) GetShiftByID(id primitive.ObjectID) (*models.ShiftResponse, error) {
+func (s *shiftService) GetShiftByID(id primitive.ObjectID, viewer models.ShiftViewer) (*models.ShiftResponse, error) {
 	sh, err := s.repo.FindShiftByID(id)
 	if err != nil {
 		if errors.Is(err, mongo.ErrNoDocuments) {
@@ -219,7 +229,7 @@ func (s *shiftService) GetShiftByID(id primitive.ObjectID) (*models.ShiftRespons
 	tags, _ := s.repo.GetTags()
 	agentMap, _ := buildAgentCatalog(agents, tags, time.Now().UTC())
 
-	return s.hydrateSingleShift(sh, agentMap), nil
+	return s.hydrateSingleShift(sh, agentMap, viewer), nil
 }
 
 func (s *shiftService) CreateShift(actorID primitive.ObjectID, req models.CreateShiftRequest) (*models.ShiftResponse, error) {
@@ -247,33 +257,73 @@ func (s *shiftService) CreateShift(actorID primitive.ObjectID, req models.Create
 		return nil, fmt.Errorf("%w: las notas internas no pueden superar los 200 caracteres", ErrShiftInvalid)
 	}
 
-	overlap, err := s.repo.FindOverlappingShift(agentID, dateStr, startStr, endStr, nil)
+	dates, normalizedRule, err := normalizeAndGenerateRecurrence(dateStr, req.Recurrence)
 	if err != nil {
 		return nil, err
 	}
-	if overlap != nil {
-		return nil, fmt.Errorf("%w (%s – %s)", ErrShiftOverlap, overlap.StartTime, overlap.EndTime)
+
+	if len(dates) == 1 && normalizedRule == nil {
+		overlap, err := s.repo.FindOverlappingShift(agentID, dates[0], startStr, endStr, nil)
+		if err != nil {
+			return nil, err
+		}
+		if overlap != nil {
+			return nil, formatOverlapError([]models.DBShift{*overlap})
+		}
+
+		dbShift := &models.DBShift{
+			AgentID:       agentID,
+			Date:          dates[0],
+			StartTime:     startStr,
+			EndTime:       endStr,
+			DurationHours: durationHours,
+			Specialty:     specialty,
+			IsRecurring:   false,
+			InternalNotes: notes,
+			CreatedBy:     actorID,
+		}
+
+		created, err := s.repo.CreateShift(dbShift)
+		if err != nil {
+			return nil, err
+		}
+
+		agents, _ := s.repo.GetActiveAgents()
+		tags, _ := s.repo.GetTags()
+		agentMap, _ := buildAgentCatalog(agents, tags, time.Now().UTC())
+		res := s.hydrateSingleShift(created, agentMap, models.ShiftViewer{UserID: actorID, Role: models.RoleOwner})
+		res.CreatedCount = 1
+		return res, nil
 	}
 
-	notifyOnStart := true
-	if req.NotifyOnStart != nil {
-		notifyOnStart = *req.NotifyOnStart
+	conflicts, err := s.repo.FindOverlappingShiftsForDates(agentID, dates, startStr, endStr, nil)
+	if err != nil {
+		return nil, err
+	}
+	if len(conflicts) > 0 {
+		return nil, formatOverlapError(conflicts)
 	}
 
-	dbShift := &models.DBShift{
-		AgentID:       agentID,
-		Date:          dateStr,
-		StartTime:     startStr,
-		EndTime:       endStr,
-		DurationHours: durationHours,
-		Specialty:     specialty,
-		IsRecurring:   req.IsRecurring,
-		InternalNotes: notes,
-		NotifyOnStart: notifyOnStart,
-		CreatedBy:     actorID,
+	groupID := primitive.NewObjectID().Hex()
+	toCreate := make([]models.DBShift, 0, len(dates))
+	for _, d := range dates {
+		ruleCopy := cloneRecurrenceRule(normalizedRule)
+		toCreate = append(toCreate, models.DBShift{
+			AgentID:           agentID,
+			Date:              d,
+			StartTime:         startStr,
+			EndTime:           endStr,
+			DurationHours:     durationHours,
+			Specialty:         specialty,
+			IsRecurring:       true,
+			RecurrenceGroupID: groupID,
+			RecurrenceRule:    ruleCopy,
+			InternalNotes:     notes,
+			CreatedBy:         actorID,
+		})
 	}
 
-	created, err := s.repo.CreateShift(dbShift)
+	createdShifts, err := s.repo.CreateShifts(toCreate)
 	if err != nil {
 		return nil, err
 	}
@@ -281,7 +331,9 @@ func (s *shiftService) CreateShift(actorID primitive.ObjectID, req models.Create
 	agents, _ := s.repo.GetActiveAgents()
 	tags, _ := s.repo.GetTags()
 	agentMap, _ := buildAgentCatalog(agents, tags, time.Now().UTC())
-	return s.hydrateSingleShift(created, agentMap), nil
+	res := s.hydrateSingleShift(&createdShifts[0], agentMap, models.ShiftViewer{UserID: actorID, Role: models.RoleOwner})
+	res.CreatedCount = len(createdShifts)
+	return res, nil
 }
 
 func (s *shiftService) UpdateShift(id primitive.ObjectID, req models.UpdateShiftRequest) (*models.ShiftResponse, error) {
@@ -331,11 +383,6 @@ func (s *shiftService) UpdateShift(id primitive.ObjectID, req models.UpdateShift
 		return nil, fmt.Errorf("%w: la especialidad es obligatoria", ErrShiftInvalid)
 	}
 
-	isRecurring := existing.IsRecurring
-	if req.IsRecurring != nil {
-		isRecurring = *req.IsRecurring
-	}
-
 	notes := existing.InternalNotes
 	if req.InternalNotes != nil {
 		notes = strings.TrimSpace(*req.InternalNotes)
@@ -344,51 +391,375 @@ func (s *shiftService) UpdateShift(id primitive.ObjectID, req models.UpdateShift
 		}
 	}
 
-	notifyOnStart := existing.NotifyOnStart
-	if req.NotifyOnStart != nil {
-		notifyOnStart = *req.NotifyOnStart
-	}
-
-	overlap, err := s.repo.FindOverlappingShift(agentID, dateStr, startStr, endStr, &id)
-	if err != nil {
-		return nil, err
-	}
-	if overlap != nil {
-		return nil, fmt.Errorf("%w (%s – %s)", ErrShiftOverlap, overlap.StartTime, overlap.EndTime)
-	}
-
-	setFields := bson.M{
-		"agent_id":        agentID,
-		"date":            dateStr,
-		"start_time":      startStr,
-		"end_time":        endStr,
-		"duration_hours":  durationHours,
-		"specialty":       specialty,
-		"is_recurring":    isRecurring,
-		"internal_notes":  notes,
-		"notify_on_start": notifyOnStart,
-	}
-
-	updated, err := s.repo.UpdateShift(id, setFields)
+	scope, err := normalizeRecurrenceScope(req.Scope)
 	if err != nil {
 		return nil, err
 	}
 
+	ownerViewer := models.ShiftViewer{Role: models.RoleOwner}
 	agents, _ := s.repo.GetActiveAgents()
 	tags, _ := s.repo.GetTags()
 	agentMap, _ := buildAgentCatalog(agents, tags, time.Now().UTC())
-	return s.hydrateSingleShift(updated, agentMap), nil
-}
 
-func (s *shiftService) DeleteShift(id primitive.ObjectID) error {
-	err := s.repo.DeleteShift(id)
-	if errors.Is(err, mongo.ErrNoDocuments) {
-		return ErrShiftNotFound
+	// Caso A: El turno no pertenecía a ninguna serie recurrente
+	if strings.TrimSpace(existing.RecurrenceGroupID) == "" {
+		if req.Recurrence != nil && !isNoneRecurrence(req.Recurrence) {
+			dates, normalizedRule, recErr := normalizeAndGenerateRecurrence(dateStr, req.Recurrence)
+			if recErr != nil {
+				return nil, recErr
+			}
+
+			conflicts, err := s.repo.FindOverlappingShiftsForDates(agentID, dates, startStr, endStr, []primitive.ObjectID{id})
+			if err != nil {
+				return nil, err
+			}
+			if len(conflicts) > 0 {
+				return nil, formatOverlapError(conflicts)
+			}
+
+			groupID := primitive.NewObjectID().Hex()
+			firstDate := dates[0]
+			updated, err := s.repo.UpdateShift(id, bson.M{
+				"agent_id":            agentID,
+				"date":                firstDate,
+				"start_time":          startStr,
+				"end_time":            endStr,
+				"duration_hours":      durationHours,
+				"specialty":           specialty,
+				"is_recurring":        true,
+				"recurrence_group_id": groupID,
+				"recurrence_rule":     cloneRecurrenceRule(normalizedRule),
+				"internal_notes":      notes,
+			})
+			if err != nil {
+				return nil, err
+			}
+
+			if len(dates) > 1 {
+				extras := make([]models.DBShift, 0, len(dates)-1)
+				for _, d := range dates[1:] {
+					extras = append(extras, models.DBShift{
+						AgentID:           agentID,
+						Date:              d,
+						StartTime:         startStr,
+						EndTime:           endStr,
+						DurationHours:     durationHours,
+						Specialty:         specialty,
+						IsRecurring:       true,
+						RecurrenceGroupID: groupID,
+						RecurrenceRule:    cloneRecurrenceRule(normalizedRule),
+						InternalNotes:     notes,
+						CreatedBy:         existing.CreatedBy,
+					})
+				}
+				if _, err := s.repo.CreateShifts(extras); err != nil {
+					return nil, err
+				}
+			}
+
+			res := s.hydrateSingleShift(updated, agentMap, ownerViewer)
+			res.UpdatedCount = len(dates)
+			return res, nil
+		}
+
+		// Edición simple de turno no recurrente
+		overlap, err := s.repo.FindOverlappingShift(agentID, dateStr, startStr, endStr, &id)
+		if err != nil {
+			return nil, err
+		}
+		if overlap != nil {
+			return nil, formatOverlapError([]models.DBShift{*overlap})
+		}
+
+		setFields := bson.M{
+			"agent_id":            agentID,
+			"date":                dateStr,
+			"start_time":          startStr,
+			"end_time":            endStr,
+			"duration_hours":      durationHours,
+			"specialty":           specialty,
+			"is_recurring":        false,
+			"recurrence_group_id": "",
+			"recurrence_rule":     nil,
+			"internal_notes":      notes,
+		}
+
+		updated, err := s.repo.UpdateShift(id, setFields)
+		if err != nil {
+			return nil, err
+		}
+		res := s.hydrateSingleShift(updated, agentMap, ownerViewer)
+		res.UpdatedCount = 1
+		return res, nil
 	}
-	return err
+
+	// Caso B: El turno pertenece a una serie recurrente
+	if scope == models.RecurrenceScopeSingle {
+		overlap, err := s.repo.FindOverlappingShift(agentID, dateStr, startStr, endStr, &id)
+		if err != nil {
+			return nil, err
+		}
+		if overlap != nil {
+			return nil, formatOverlapError([]models.DBShift{*overlap})
+		}
+
+		setFields := bson.M{
+			"agent_id":       agentID,
+			"date":           dateStr,
+			"start_time":     startStr,
+			"end_time":       endStr,
+			"duration_hours": durationHours,
+			"specialty":      specialty,
+			"internal_notes": notes,
+		}
+		if req.Recurrence != nil && isNoneRecurrence(req.Recurrence) {
+			setFields["is_recurring"] = false
+			setFields["recurrence_group_id"] = ""
+			setFields["recurrence_rule"] = nil
+		}
+
+		updated, err := s.repo.UpdateShift(id, setFields)
+		if err != nil {
+			return nil, err
+		}
+		res := s.hydrateSingleShift(updated, agentMap, ownerViewer)
+		res.UpdatedCount = 1
+		return res, nil
+	}
+
+	// scope == "following" || scope == "all"
+	fromDate := ""
+	if scope == models.RecurrenceScopeFollowing {
+		fromDate = existing.Date
+	}
+	targets, err := s.repo.FindShiftsByRecurrenceGroup(existing.RecurrenceGroupID, fromDate)
+	if err != nil {
+		return nil, err
+	}
+	if len(targets) == 0 {
+		targets = []models.DBShift{*existing}
+	}
+
+	targetIDs := make([]primitive.ObjectID, 0, len(targets))
+	targetDates := make([]string, 0, len(targets))
+	for _, t := range targets {
+		targetIDs = append(targetIDs, t.ID)
+		targetDates = append(targetDates, t.Date)
+	}
+
+	// Si el usuario quitó la recurrencia para following/all, conservar solo el turno actual sin recurrencia
+	if req.Recurrence != nil && isNoneRecurrence(req.Recurrence) {
+		conflicts, err := s.repo.FindOverlappingShiftsForDates(agentID, []string{dateStr}, startStr, endStr, targetIDs)
+		if err != nil {
+			return nil, err
+		}
+		if len(conflicts) > 0 {
+			return nil, formatOverlapError(conflicts)
+		}
+
+		otherIDs := make([]primitive.ObjectID, 0, len(targetIDs))
+		for _, tid := range targetIDs {
+			if tid != id {
+				otherIDs = append(otherIDs, tid)
+			}
+		}
+		if len(otherIDs) > 0 {
+			if _, err := s.repo.DeleteShiftsByIDs(otherIDs); err != nil {
+				return nil, err
+			}
+		}
+
+		updated, err := s.repo.UpdateShift(id, bson.M{
+			"agent_id":            agentID,
+			"date":                dateStr,
+			"start_time":          startStr,
+			"end_time":            endStr,
+			"duration_hours":      durationHours,
+			"specialty":           specialty,
+			"is_recurring":        false,
+			"recurrence_group_id": "",
+			"recurrence_rule":     nil,
+			"internal_notes":      notes,
+		})
+		if err != nil {
+			return nil, err
+		}
+		res := s.hydrateSingleShift(updated, agentMap, ownerViewer)
+		res.UpdatedCount = 1
+		return res, nil
+	}
+
+	// Verificar si se debe regenerar la serie por cambio en regla de recurrencia o cambio de fecha
+	shouldRegenerate := false
+	var candidateRule *models.ShiftRecurrenceRule
+	if req.Recurrence != nil && !isNoneRecurrence(req.Recurrence) {
+		candidateRule = req.Recurrence
+		if !recurrenceRulesEqual(existing.RecurrenceRule, candidateRule) || dateStr != existing.Date {
+			shouldRegenerate = true
+		}
+	} else if dateStr != existing.Date && existing.RecurrenceRule != nil {
+		candidateRule = existing.RecurrenceRule
+		shouldRegenerate = true
+	}
+
+	if shouldRegenerate && candidateRule != nil {
+		anchorDate := dateStr
+		if scope == models.RecurrenceScopeAll && dateStr == existing.Date && len(targets) > 0 {
+			anchorDate = targets[0].Date
+		}
+		newDates, normalizedRule, recErr := normalizeAndGenerateRecurrence(anchorDate, candidateRule)
+		if recErr != nil {
+			return nil, recErr
+		}
+
+		conflicts, err := s.repo.FindOverlappingShiftsForDates(agentID, newDates, startStr, endStr, targetIDs)
+		if err != nil {
+			return nil, err
+		}
+		if len(conflicts) > 0 {
+			return nil, formatOverlapError(conflicts)
+		}
+
+		newGroupID := existing.RecurrenceGroupID
+		if scope == models.RecurrenceScopeFollowing {
+			newGroupID = primitive.NewObjectID().Hex()
+		}
+
+		if _, err := s.repo.DeleteShiftsByIDs(targetIDs); err != nil {
+			return nil, err
+		}
+
+		toCreate := make([]models.DBShift, 0, len(newDates))
+		primaryIdx := 0
+		for idx, d := range newDates {
+			if d == dateStr {
+				primaryIdx = idx
+			}
+			shDoc := models.DBShift{
+				AgentID:           agentID,
+				Date:              d,
+				StartTime:         startStr,
+				EndTime:           endStr,
+				DurationHours:     durationHours,
+				Specialty:         specialty,
+				IsRecurring:       true,
+				RecurrenceGroupID: newGroupID,
+				RecurrenceRule:    cloneRecurrenceRule(normalizedRule),
+				InternalNotes:     notes,
+				CreatedBy:         existing.CreatedBy,
+			}
+			toCreate = append(toCreate, shDoc)
+		}
+		toCreate[primaryIdx].ID = id
+
+		createdShifts, err := s.repo.CreateShifts(toCreate)
+		if err != nil {
+			return nil, err
+		}
+
+		res := s.hydrateSingleShift(&createdShifts[primaryIdx], agentMap, ownerViewer)
+		res.UpdatedCount = len(createdShifts)
+		return res, nil
+	}
+
+	// Actualización en lote de horario / especialidad / notas / agente manteniendo las fechas existentes
+	conflicts, err := s.repo.FindOverlappingShiftsForDates(agentID, targetDates, startStr, endStr, targetIDs)
+	if err != nil {
+		return nil, err
+	}
+	if len(conflicts) > 0 {
+		return nil, formatOverlapError(conflicts)
+	}
+
+	setFields := bson.M{
+		"agent_id":       agentID,
+		"start_time":     startStr,
+		"end_time":       endStr,
+		"duration_hours": durationHours,
+		"specialty":      specialty,
+		"internal_notes": notes,
+	}
+	if _, err := s.repo.UpdateShiftsByIDs(targetIDs, setFields); err != nil {
+		return nil, err
+	}
+
+	updated, err := s.repo.FindShiftByID(id)
+	if err != nil {
+		return nil, err
+	}
+	res := s.hydrateSingleShift(updated, agentMap, ownerViewer)
+	res.UpdatedCount = len(targetIDs)
+	return res, nil
 }
 
-func (s *shiftService) hydrateSingleShift(sh *models.DBShift, agentMap map[primitive.ObjectID]models.ShiftAgentOption) *models.ShiftResponse {
+func (s *shiftService) DeleteShift(id primitive.ObjectID, rawScope string) (int, error) {
+	scope, err := normalizeRecurrenceScope(rawScope)
+	if err != nil {
+		return 0, err
+	}
+
+	if scope == models.RecurrenceScopeSingle {
+		err := s.repo.DeleteShift(id)
+		if errors.Is(err, mongo.ErrNoDocuments) {
+			return 0, ErrShiftNotFound
+		}
+		if err != nil {
+			return 0, err
+		}
+		return 1, nil
+	}
+
+	existing, err := s.repo.FindShiftByID(id)
+	if err != nil {
+		if errors.Is(err, mongo.ErrNoDocuments) {
+			return 0, ErrShiftNotFound
+		}
+		return 0, err
+	}
+
+	if strings.TrimSpace(existing.RecurrenceGroupID) == "" {
+		if err := s.repo.DeleteShift(id); err != nil {
+			if errors.Is(err, mongo.ErrNoDocuments) {
+				return 0, ErrShiftNotFound
+			}
+			return 0, err
+		}
+		return 1, nil
+	}
+
+	fromDate := ""
+	if scope == models.RecurrenceScopeFollowing {
+		fromDate = existing.Date
+	}
+
+	targets, err := s.repo.FindShiftsByRecurrenceGroup(existing.RecurrenceGroupID, fromDate)
+	if err != nil {
+		return 0, err
+	}
+
+	idSet := make(map[primitive.ObjectID]struct{}, len(targets)+1)
+	ids := make([]primitive.ObjectID, 0, len(targets)+1)
+	for _, t := range targets {
+		if _, ok := idSet[t.ID]; !ok {
+			idSet[t.ID] = struct{}{}
+			ids = append(ids, t.ID)
+		}
+	}
+	if _, ok := idSet[existing.ID]; !ok {
+		ids = append(ids, existing.ID)
+	}
+
+	deleted, err := s.repo.DeleteShiftsByIDs(ids)
+	if err != nil {
+		return 0, err
+	}
+	if deleted == 0 {
+		return 0, ErrShiftNotFound
+	}
+	return int(deleted), nil
+}
+
+func (s *shiftService) hydrateSingleShift(sh *models.DBShift, agentMap map[primitive.ObjectID]models.ShiftAgentOption, viewer models.ShiftViewer) *models.ShiftResponse {
 	startUTC, endUTC, ok := s.shiftWindowUTC(sh.Date, sh.StartTime, sh.EndTime)
 	activity := &repositories.ShiftActivityData{}
 	if ok {
@@ -398,25 +769,29 @@ func (s *shiftService) hydrateSingleShift(sh *models.DBShift, agentMap map[primi
 	}
 
 	metrics := computeShiftMetrics(sh.AgentID, startUTC, endUTC, activity)
-	alerts := s.evaluateAlerts(metrics)
+	alerts := []string{}
+	if viewer.CanViewAlertsFor(sh.AgentID) {
+		alerts = s.evaluateAlerts(metrics)
+	}
 	agentOpt := resolveAgentOption(sh.AgentID, agentMap)
 
 	return &models.ShiftResponse{
-		ID:             sh.ID.Hex(),
-		AgentID:        sh.AgentID.Hex(),
-		AgentName:      agentOpt.Name,
-		AgentShortName: agentOpt.ShortName,
-		AgentColor:     agentOpt.Color,
-		Date:           sh.Date,
-		StartTime:      sh.StartTime,
-		EndTime:        sh.EndTime,
-		DurationHours:  sh.DurationHours,
-		Specialty:      normalizeSpecialtyName(sh.Specialty),
-		IsRecurring:    sh.IsRecurring,
-		InternalNotes:  sh.InternalNotes,
-		NotifyOnStart:  sh.NotifyOnStart,
-		Metrics:        metrics,
-		Alerts:         alerts,
+		ID:                sh.ID.Hex(),
+		AgentID:           sh.AgentID.Hex(),
+		AgentName:         agentOpt.Name,
+		AgentShortName:    agentOpt.ShortName,
+		AgentColor:        agentOpt.Color,
+		Date:              sh.Date,
+		StartTime:         sh.StartTime,
+		EndTime:           sh.EndTime,
+		DurationHours:     sh.DurationHours,
+		Specialty:         normalizeSpecialtyName(sh.Specialty),
+		IsRecurring:       sh.IsRecurring,
+		RecurrenceGroupID: sh.RecurrenceGroupID,
+		RecurrenceRule:    sh.RecurrenceRule,
+		InternalNotes:     sh.InternalNotes,
+		Metrics:           metrics,
+		Alerts:            alerts,
 	}
 }
 
@@ -481,6 +856,318 @@ func parseClockMinutes(hhmm string) (int, error) {
 
 func formatClockMinutes(total int) string {
 	return fmt.Sprintf("%02d:%02d", total/60, total%60)
+}
+
+func normalizeRecurrenceScope(raw string) (string, error) {
+	scope := strings.ToLower(strings.TrimSpace(raw))
+	if scope == "" {
+		return models.RecurrenceScopeSingle, nil
+	}
+	switch scope {
+	case models.RecurrenceScopeSingle, models.RecurrenceScopeFollowing, models.RecurrenceScopeAll:
+		return scope, nil
+	default:
+		return "", fmt.Errorf("%w: alcance de recurrencia inválido", ErrShiftInvalid)
+	}
+}
+
+func isNoneRecurrence(rule *models.ShiftRecurrenceRule) bool {
+	if rule == nil {
+		return true
+	}
+	freq := strings.ToLower(strings.TrimSpace(rule.Frequency))
+	return freq == "" || freq == models.RecurrenceFreqNone
+}
+
+func cloneRecurrenceRule(rule *models.ShiftRecurrenceRule) *models.ShiftRecurrenceRule {
+	if rule == nil {
+		return nil
+	}
+	cp := *rule
+	if len(rule.DaysOfWeek) > 0 {
+		cp.DaysOfWeek = append([]int(nil), rule.DaysOfWeek...)
+	}
+	return &cp
+}
+
+func recurrenceRulesEqual(a, b *models.ShiftRecurrenceRule) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	if !strings.EqualFold(strings.TrimSpace(a.Frequency), strings.TrimSpace(b.Frequency)) {
+		return false
+	}
+	intA := a.Interval
+	if intA <= 0 {
+		intA = 1
+	}
+	intB := b.Interval
+	if intB <= 0 {
+		intB = 1
+	}
+	if intA != intB {
+		return false
+	}
+	if !strings.EqualFold(strings.TrimSpace(a.EndType), strings.TrimSpace(b.EndType)) {
+		return false
+	}
+	if strings.TrimSpace(a.UntilDate) != strings.TrimSpace(b.UntilDate) {
+		return false
+	}
+	if a.Count != b.Count {
+		return false
+	}
+	daysA := normalizeDaysOfWeek(a.DaysOfWeek)
+	daysB := normalizeDaysOfWeek(b.DaysOfWeek)
+	if len(daysA) != len(daysB) {
+		return false
+	}
+	for i := range daysA {
+		if daysA[i] != daysB[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func normalizeDaysOfWeek(raw []int) []int {
+	seen := make(map[int]struct{}, len(raw))
+	out := make([]int, 0, len(raw))
+	for _, d := range raw {
+		if d < 0 || d > 6 {
+			continue
+		}
+		if _, ok := seen[d]; ok {
+			continue
+		}
+		seen[d] = struct{}{}
+		out = append(out, d)
+	}
+	// Orden lunes a domingo (1,2,3,4,5,6,0)
+	order := func(wd int) int {
+		if wd == 0 {
+			return 7
+		}
+		return wd
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return order(out[i]) < order(out[j])
+	})
+	return out
+}
+
+func normalizeAndGenerateRecurrence(startDateStr string, rawRule *models.ShiftRecurrenceRule) ([]string, *models.ShiftRecurrenceRule, error) {
+	if isNoneRecurrence(rawRule) {
+		return []string{startDateStr}, nil, nil
+	}
+
+	startDate, err := time.Parse("2006-01-02", startDateStr)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%w: fecha de inicio inválida", ErrShiftInvalid)
+	}
+
+	freq := strings.ToLower(strings.TrimSpace(rawRule.Frequency))
+	switch freq {
+	case models.RecurrenceFreqDaily, models.RecurrenceFreqWeekdays, models.RecurrenceFreqWeekly, models.RecurrenceFreqMonthly:
+	default:
+		return nil, nil, fmt.Errorf("%w: frecuencia de recurrencia inválida", ErrShiftInvalid)
+	}
+
+	interval := rawRule.Interval
+	if interval <= 0 {
+		interval = 1
+	}
+	if interval > maxRecurrenceInterval {
+		return nil, nil, fmt.Errorf("%w: el intervalo de repetición no puede superar %d", ErrShiftInvalid, maxRecurrenceInterval)
+	}
+
+	var daysOfWeek []int
+	switch freq {
+	case models.RecurrenceFreqWeekdays:
+		interval = 1
+		daysOfWeek = []int{1, 2, 3, 4, 5}
+	case models.RecurrenceFreqWeekly:
+		daysOfWeek = normalizeDaysOfWeek(rawRule.DaysOfWeek)
+		if len(daysOfWeek) == 0 {
+			daysOfWeek = []int{int(startDate.Weekday())}
+		}
+	}
+
+	endType := strings.ToLower(strings.TrimSpace(rawRule.EndType))
+	if endType == "" {
+		if strings.TrimSpace(rawRule.UntilDate) != "" {
+			endType = models.RecurrenceEndUntil
+		} else {
+			endType = models.RecurrenceEndCount
+		}
+	}
+
+	var untilDate time.Time
+	count := rawRule.Count
+
+	switch endType {
+	case models.RecurrenceEndUntil:
+		untilStr := strings.TrimSpace(rawRule.UntilDate)
+		parsedUntil, parseErr := time.Parse("2006-01-02", untilStr)
+		if parseErr != nil {
+			return nil, nil, fmt.Errorf("%w: fecha de finalización inválida (use YYYY-MM-DD)", ErrShiftInvalid)
+		}
+		if parsedUntil.Before(startDate) {
+			return nil, nil, fmt.Errorf("%w: la fecha de finalización debe ser igual o posterior a la fecha de inicio", ErrShiftInvalid)
+		}
+		maxUntil := startDate.AddDate(0, 0, maxRecurrenceHorizonDays)
+		if parsedUntil.After(maxUntil) {
+			return nil, nil, fmt.Errorf("%w: la recurrencia no puede superar 1 año desde la fecha de inicio", ErrShiftInvalid)
+		}
+		untilDate = parsedUntil
+		count = 0
+
+	case models.RecurrenceEndCount:
+		if count < 1 || count > maxRecurrenceOccurrences {
+			return nil, nil, fmt.Errorf("%w: la cantidad de turnos debe estar entre 1 y %d", ErrShiftInvalid, maxRecurrenceOccurrences)
+		}
+
+	default:
+		return nil, nil, fmt.Errorf("%w: tipo de finalización de recurrencia inválido", ErrShiftInvalid)
+	}
+
+	normalized := &models.ShiftRecurrenceRule{
+		Frequency:  freq,
+		Interval:   interval,
+		DaysOfWeek: daysOfWeek,
+		EndType:    endType,
+		Count:      count,
+	}
+	if endType == models.RecurrenceEndUntil {
+		normalized.UntilDate = untilDate.Format("2006-01-02")
+	}
+
+	dates := make([]string, 0, 16)
+	appendDate := func(d time.Time) error {
+		if len(dates) >= maxRecurrenceOccurrences {
+			return fmt.Errorf("%w: no se pueden programar más de %d turnos recurrentes a la vez", ErrShiftInvalid, maxRecurrenceOccurrences)
+		}
+		dates = append(dates, d.Format("2006-01-02"))
+		return nil
+	}
+
+	switch freq {
+	case models.RecurrenceFreqDaily:
+		for k := 0; k < maxRecurrenceHorizonDays+1; k++ {
+			d := startDate.AddDate(0, 0, k*interval)
+			if endType == models.RecurrenceEndUntil && d.After(untilDate) {
+				break
+			}
+			if err := appendDate(d); err != nil {
+				return nil, nil, err
+			}
+			if endType == models.RecurrenceEndCount && len(dates) >= count {
+				break
+			}
+		}
+
+	case models.RecurrenceFreqWeekdays:
+		for k := 0; k < maxRecurrenceHorizonDays*2; k++ {
+			d := startDate.AddDate(0, 0, k)
+			if endType == models.RecurrenceEndUntil && d.After(untilDate) {
+				break
+			}
+			wd := d.Weekday()
+			if wd >= time.Monday && wd <= time.Friday {
+				if err := appendDate(d); err != nil {
+					return nil, nil, err
+				}
+				if endType == models.RecurrenceEndCount && len(dates) >= count {
+					break
+				}
+			}
+		}
+
+	case models.RecurrenceFreqWeekly:
+		daySet := make(map[int]struct{}, len(daysOfWeek))
+		for _, wd := range daysOfWeek {
+			daySet[wd] = struct{}{}
+		}
+		offsetToMon := (int(startDate.Weekday()) + 6) % 7
+		monday := startDate.AddDate(0, 0, -offsetToMon)
+
+		for w := 0; w < 520; w += interval {
+			weekStart := monday.AddDate(0, 0, w*7)
+			if endType == models.RecurrenceEndUntil && weekStart.After(untilDate) {
+				break
+			}
+			reachedLimit := false
+			for dayOffset := 0; dayOffset < 7; dayOffset++ {
+				d := weekStart.AddDate(0, 0, dayOffset)
+				if d.Before(startDate) {
+					continue
+				}
+				if endType == models.RecurrenceEndUntil && d.After(untilDate) {
+					reachedLimit = true
+					break
+				}
+				if _, match := daySet[int(d.Weekday())]; match {
+					if err := appendDate(d); err != nil {
+						return nil, nil, err
+					}
+					if endType == models.RecurrenceEndCount && len(dates) >= count {
+						reachedLimit = true
+						break
+					}
+				}
+			}
+			if reachedLimit {
+				break
+			}
+		}
+
+	case models.RecurrenceFreqMonthly:
+		startY, startM, targetDay := startDate.Date()
+		for k := 0; k < maxRecurrenceOccurrences+1; k++ {
+			totalMonths := (int(startM) - 1) + k*interval
+			y := startY + totalMonths/12
+			m := time.Month(totalMonths%12 + 1)
+			lastDayOfMonth := time.Date(y, m+1, 0, 0, 0, 0, 0, time.UTC).Day()
+			day := targetDay
+			if day > lastDayOfMonth {
+				day = lastDayOfMonth
+			}
+			d := time.Date(y, m, day, 0, 0, 0, 0, time.UTC)
+			if endType == models.RecurrenceEndUntil && d.After(untilDate) {
+				break
+			}
+			if err := appendDate(d); err != nil {
+				return nil, nil, err
+			}
+			if endType == models.RecurrenceEndCount && len(dates) >= count {
+				break
+			}
+		}
+	}
+
+	if len(dates) == 0 {
+		return nil, nil, fmt.Errorf("%w: la configuración de recurrencia no generó ninguna fecha válida", ErrShiftInvalid)
+	}
+
+	return dates, normalized, nil
+}
+
+func formatOverlapError(conflicts []models.DBShift) error {
+	if len(conflicts) == 0 {
+		return ErrShiftOverlap
+	}
+	first := conflicts[0]
+	displayDate := first.Date
+	if parsed, err := time.Parse("2006-01-02", first.Date); err == nil {
+		displayDate = parsed.Format("02/01/2006")
+	}
+	if len(conflicts) == 1 {
+		return fmt.Errorf("%w el %s (%s – %s)", ErrShiftOverlap, displayDate, first.StartTime, first.EndTime)
+	}
+	return fmt.Errorf("%w el %s (%s – %s) y en %d fecha(s) más", ErrShiftOverlap, displayDate, first.StartTime, first.EndTime, len(conflicts)-1)
 }
 
 func computeShiftMetrics(agentID primitive.ObjectID, startUTC, endUTC time.Time, activity *repositories.ShiftActivityData) models.ShiftMetrics {

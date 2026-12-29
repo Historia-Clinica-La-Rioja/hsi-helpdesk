@@ -21,6 +21,11 @@ func NewShiftHandler(shiftService services.ShiftService) *ShiftHandler {
 
 // GET /api/shifts?start=...&end=...&agentIds=...&specialty=...
 func (h *ShiftHandler) ListShifts(c *gin.Context) {
+	viewer, ok := extractShiftViewer(c)
+	if !ok {
+		return
+	}
+
 	filter := models.ShiftFilter{
 		StartDate: strings.TrimSpace(c.Query("start")),
 		EndDate:   strings.TrimSpace(c.Query("end")),
@@ -48,7 +53,7 @@ func (h *ShiftHandler) ListShifts(c *gin.Context) {
 		filter.AgentIDs = ids
 	}
 
-	res, err := h.shiftService.ListShifts(filter)
+	res, err := h.shiftService.ListShifts(filter, viewer)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Error obteniendo turnos de agentes"})
 		return
@@ -58,13 +63,18 @@ func (h *ShiftHandler) ListShifts(c *gin.Context) {
 
 // GET /api/shifts/:id
 func (h *ShiftHandler) GetShift(c *gin.Context) {
+	viewer, ok := extractShiftViewer(c)
+	if !ok {
+		return
+	}
+
 	id, err := primitive.ObjectIDFromHex(c.Param("id"))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "ID de turno inválido"})
 		return
 	}
 
-	res, err := h.shiftService.GetShiftByID(id)
+	res, err := h.shiftService.GetShiftByID(id, viewer)
 	if err != nil {
 		writeShiftError(c, err)
 		return
@@ -115,7 +125,7 @@ func (h *ShiftHandler) UpdateShift(c *gin.Context) {
 	c.JSON(http.StatusOK, updated)
 }
 
-// DELETE /api/shifts/:id
+// DELETE /api/shifts/:id?scope=single|following|all
 func (h *ShiftHandler) DeleteShift(c *gin.Context) {
 	id, err := primitive.ObjectIDFromHex(c.Param("id"))
 	if err != nil {
@@ -123,11 +133,33 @@ func (h *ShiftHandler) DeleteShift(c *gin.Context) {
 		return
 	}
 
-	if err := h.shiftService.DeleteShift(id); err != nil {
+	scope := strings.TrimSpace(c.Query("scope"))
+	deletedCount, err := h.shiftService.DeleteShift(id, scope)
+	if err != nil {
 		writeShiftError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"status": "deleted"})
+	c.JSON(http.StatusOK, gin.H{
+		"status":       "deleted",
+		"deletedCount": deletedCount,
+	})
+}
+
+func extractShiftViewer(c *gin.Context) (models.ShiftViewer, bool) {
+	userID, ok := extractAuthUserObjectID(c)
+	if !ok {
+		return models.ShiftViewer{}, false
+	}
+	roleStr := ""
+	if roleVal, exists := c.Get("user_role"); exists {
+		if parsed, okRole := roleVal.(string); okRole {
+			roleStr = strings.TrimSpace(parsed)
+		}
+	}
+	return models.ShiftViewer{
+		UserID: userID,
+		Role:   roleStr,
+	}, true
 }
 
 func writeShiftError(c *gin.Context, err error) {
