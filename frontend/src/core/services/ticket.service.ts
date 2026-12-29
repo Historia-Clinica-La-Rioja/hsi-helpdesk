@@ -282,17 +282,17 @@ export class TicketService {
   }
 
   recordTransferAttempt(
-  ticketId: string,
-  status: 'cancelled' | 'failed',
-  reason = '',
-  assignedTo = ''
-): Observable<unknown> {
-  return this.http.post(`${this.apiUrl}/tickets/${ticketId}/transfer-attempt`, {
-    status,
-    reason,
-    assigned_to: assignedTo
-  });
-}
+    ticketId: string,
+    status: 'failed',
+    reason = '',
+    assignedTo = ''
+  ): Observable<unknown> {
+    return this.http.post(`${this.apiUrl}/tickets/${ticketId}/transfer-attempt`, {
+      status,
+      reason,
+      assigned_to: assignedTo
+    });
+  }
 
   getAgents(): Observable<AgentSummary[]> {
     return this.http.get<AgentSummary[]>(`${this.apiUrl}/agents`);

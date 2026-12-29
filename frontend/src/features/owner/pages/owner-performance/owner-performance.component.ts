@@ -122,6 +122,7 @@ Chart.register(...registerables);
                   <th class="center">Asignados</th>
                   <th class="center">Atendidos</th>
                   <th class="center">Resueltos</th>
+                  <th class="center">Reabiertos</th>
                   <th class="center">Transf. enviadas</th>
                   <th class="center">Usos botón Transf.</th>
                   <th class="center">Transf. recibidas</th>
@@ -140,6 +141,9 @@ Chart.register(...registerables);
                     <td class="center">{{ a.assigned_tickets }}</td>
                     <td class="center">{{ a.attended_tickets }}</td>
                     <td class="center"><span class="resolved-pill">{{ a.resolved_tickets }}</span></td>
+                    <td class="center">
+                      <span class="reopened-pill" [class.zero]="a.reopened_tickets === 0">{{ a.reopened_tickets }}</span>
+                    </td>
                     <td class="center">{{ a.transferred_out_tickets }}</td>
                     <td class="center">{{ a.transfer_button_uses }}</td>
                     <td class="center">{{ a.transferred_in_tickets }}</td>
@@ -153,7 +157,7 @@ Chart.register(...registerables);
                     </td>
                   </tr>
                 } @empty {
-                  <tr><td colspan="10" class="empty-note">Sin agentes registrados.</td></tr>
+                  <tr><td colspan="11" class="empty-note">Sin agentes registrados.</td></tr>
                 }
               </tbody>
             </table>
@@ -212,6 +216,8 @@ Chart.register(...registerables);
     .sub { font-size: 11.5px; color: #64748b; }
     .muted { color: #94a3b8; font-size: 12px; }
     .resolved-pill { display: inline-flex; min-width: 28px; justify-content: center; padding: 2px 8px; border-radius: 999px; background: #dcfce7; color: #15803d; font-weight: 700; }
+    .reopened-pill { display: inline-flex; min-width: 28px; justify-content: center; padding: 2px 8px; border-radius: 999px; background: #fce7f3; color: #9d174d; font-weight: 700; }
+    .reopened-pill.zero { background: #f1f5f9; color: #94a3b8; font-weight: 600; }
 
     .empty-note { color: #64748b; font-size: 13px; text-align: center; padding: 18px; }
     .state-box { padding: 48px; display: flex; flex-direction: column; align-items: center; gap: 10px; color: #64748b; background: #fff; border-radius: 14px; }
@@ -308,6 +314,12 @@ export class OwnerPerformanceComponent implements OnInit, OnDestroy {
             label: 'Transferidos',
             data: res.all_agents.map(a => a.transferred_out_tickets),
             backgroundColor: '#f59e0b',
+            borderRadius: 5
+          },
+          {
+            label: 'Reabiertos',
+            data: res.all_agents.map(a => a.reopened_tickets),
+            backgroundColor: '#ec4899',
             borderRadius: 5
           }
         ]

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"regexp"
 	"strings"
 	"time"
 
@@ -41,6 +42,15 @@ func NewUserRepository(db *mongo.Database) UserRepository {
 	}
 }
 
+func activeNotDeletedFilter() bson.M {
+	return bson.M{
+		"$or": []bson.M{
+			{"deleted_at": bson.M{"$exists": false}},
+			{"deleted_at": nil},
+		},
+	}
+}
+
 func (r *userRepository) EnsureIndexes(ctx context.Context) {
 	idxCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -61,38 +71,29 @@ func (r *userRepository) EnsureIndexes(ctx context.Context) {
 }
 
 func (r *userRepository) FindByID(id primitive.ObjectID) (*models.User, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	var user models.User
-	if err := r.collection.FindOne(ctx, bson.M{"_id": id}).Decode(&user); err != nil {
-		return nil, err
-	}
-	return &user, nil
+	return r.findOne(bson.M{"_id": id})
 }
 
 func (r *userRepository) FindByUsernameAndDNI(username, dni string) (*models.User, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	var user models.User
-	filter := bson.M{"username": username, "identification_number": dni}
-	if err := r.collection.FindOne(ctx, filter).Decode(&user); err != nil {
-		return nil, err
-	}
-	return &user, nil
+	cleanUser := strings.TrimSpace(username)
+	cleanDNI := strings.TrimSpace(dni)
+	return r.findOne(bson.M{
+		"$and": []bson.M{
+			activeNotDeletedFilter(),
+			{"username": bson.M{"$regex": "^" + regexp.QuoteMeta(cleanUser) + "$", "$options": "i"}},
+			{"identification_number": cleanDNI},
+		},
+	})
 }
 
 func (r *userRepository) FindByUsername(username string) (*models.User, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	var user models.User
-	filter := bson.M{"username": username}
-	if err := r.collection.FindOne(ctx, filter).Decode(&user); err != nil {
-		return nil, err
-	}
-	return &user, nil
+	cleanUser := strings.TrimSpace(username)
+	return r.findOne(bson.M{
+		"$and": []bson.M{
+			activeNotDeletedFilter(),
+			{"username": bson.M{"$regex": "^" + regexp.QuoteMeta(cleanUser) + "$", "$options": "i"}},
+		},
+	})
 }
 
 func (r *userRepository) FindByHSIID(id int) (*models.User, error) {
@@ -212,10 +213,32 @@ func (r *userRepository) Create(user *models.User) (*models.User, error) {
 	if user.ID.IsZero() {
 		user.ID = primitive.NewObjectID()
 	}
+	hsiID := int32(user.HSIID)
+	if hsiID <= 0 {
+		hsiID = nextUsersHSIID(ctx, r.collection)
+		user.HSIID = int(hsiID)
+	}
+	now := time.Now().UTC()
+	user.CreatedOn = &now
+	user.UpdatedOn = &now
+	user.CreatedAt = &now
+	user.UpdatedAt = &now
+	user.Deleted = false
 
-	_, err := r.collection.InsertOne(ctx, user)
-	if err != nil {
+	doc := buildUsersHSIInsertDoc(user, hsiID, now)
+	if _, err := r.collection.InsertOne(ctx, doc); err != nil {
 		return nil, err
 	}
 	return user, nil
+}
+
+func (r *userRepository) findOne(filter bson.M) (*models.User, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	var user models.User
+	if err := r.collection.FindOne(ctx, filter).Decode(&user); err != nil {
+		return nil, err
+	}
+	return &user, nil
 }

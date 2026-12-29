@@ -1,19 +1,38 @@
-import { Component, DestroyRef, OnInit, inject, signal } from '@angular/core';
+import { Component, DestroyRef, ElementRef, OnDestroy, OnInit, effect, inject, signal, viewChild } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
-import { ActivatedRoute } from '@angular/router';
+import { ActivatedRoute, Router } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { Chart, registerables } from 'chart.js';
 import {
+  DailyStatusCount,
   OwnerService,
   OwnerTicketDetail,
   OwnerTicketSummary
 } from '../../../../core/services/owner.service';
+import { TagOption, TicketService } from '../../../../core/services/ticket.service';
 import {
   formatDuration,
   getEventTypeLabel,
   getStatusLabel,
   shortId
 } from '../../owner-format.utils';
+
+Chart.register(...registerables);
+
+interface StackedStatusSeries {
+  key: keyof Omit<DailyStatusCount, 'date'>;
+  label: string;
+  color: string;
+}
+
+const STACKED_STATUS_SERIES: StackedStatusSeries[] = [
+  { key: 'resuelto', label: 'Resuelto', color: '#129b6f' },
+  { key: 'transferido', label: 'Transferido', color: '#e07b24' },
+  { key: 'reabierto', label: 'Reabierto', color: '#c0392b' },
+  { key: 'en_progreso', label: 'En progreso', color: '#1d5fa7' },
+  { key: 'abierto', label: 'Abierto', color: '#8b8b8b' }
+];
 
 @Component({
   selector: 'app-owner-tickets',
@@ -26,7 +45,20 @@ import {
           <h1>Gestión y Supervisión de Tickets</h1>
           <p class="subtitle">Control completo de tickets, tiempos de resolución, agentes participantes y conversaciones</p>
         </div>
-        <span class="total-pill">Total encontrados: {{ total() }}</span>
+        <div class="header-right-stack">
+          <span class="total-pill">Total encontrados: {{ total() }}</span>
+          <div class="filter-icon-actions">
+            <button
+              type="button"
+              class="icon-filter-btn clear"
+              (click)="resetFilters()"
+              title="Limpiar filtros"
+              aria-label="Limpiar filtros"
+            >
+              <span class="material-icons">filter_alt_off</span>
+            </button>
+          </div>
+        </div>
       </div>
 
       <!-- Barra de filtros -->
@@ -50,6 +82,14 @@ import {
           <option value="resuelto">Resuelto</option>
         </select>
 
+        <select [(ngModel)]="tag" (change)="applyFilters()" aria-label="Filtrar por etiqueta">
+          <option value="">Todas las etiquetas</option>
+          @for (tg of availableTags(); track tg.id) {
+            <option [value]="tg.name">{{ tg.name }}</option>
+          }
+          <option value="__none__">Sin etiqueta</option>
+        </select>
+
         <label class="toggle-chip" [class.active]="unanswered">
           <input type="checkbox" [(ngModel)]="unanswered" (change)="applyFilters()" />
           <span>Sin respuesta</span>
@@ -62,9 +102,6 @@ import {
 
         <input type="date" [(ngModel)]="fromDate" (change)="applyFilters()" title="Desde" />
         <input type="date" [(ngModel)]="toDate" (change)="applyFilters()" title="Hasta" />
-
-        <button type="button" class="btn-primary" (click)="applyFilters()">Filtrar</button>
-        <button type="button" class="btn-ghost" (click)="resetFilters()">Limpiar</button>
       </div>
 
       @if (errorMessage()) {
@@ -89,6 +126,7 @@ import {
               <thead>
                 <tr>
                   <th>ID / Solicitud</th>
+                  <th>Etiquetas</th>
                   <th>Usuario</th>
                   <th>Creación</th>
                   <th>Estado</th>
@@ -111,6 +149,22 @@ import {
                       </div>
                     </td>
                     <td>
+                      <div class="tags-list">
+                        @for (tg of t.tags; track tg) {
+                          <button
+                            type="button"
+                            class="ticket-tag-chip"
+                            (click)="filterByTag(tg)"
+                            [title]="'Filtrar por etiqueta: ' + tg"
+                          >
+                            {{ tg }}
+                          </button>
+                        } @empty {
+                          <span class="muted">Sin etiqueta</span>
+                        }
+                      </div>
+                    </td>
+                    <td>
                       <div class="person-cell">
                         <strong>{{ t.creator_name }}</strong>
                         <span>{{ t.creator_username }}</span>
@@ -120,6 +174,11 @@ import {
                     <td>
                       <div class="status-stack">
                         <span class="status-badge" [ngClass]="t.status">{{ getStatusLabel(t.status) }}</span>
+                        @if (t.reopened_at) {
+                          <span class="mini-reopened" [title]="'Reabierto el ' + (t.reopened_at | date:'dd/MM/yyyy HH:mm')">
+                            Reabierto {{ t.reopened_at | date:'dd/MM HH:mm' }}
+                          </span>
+                        }
                         @if (!t.has_agent_response && t.status !== 'resuelto') {
                           <span class="mini-warn">Sin respuesta</span>
                         }
@@ -177,6 +236,36 @@ import {
           </div>
         }
       </div>
+
+      <!-- Estadística: Tickets por día apilado por estado -->
+      <div class="daily-status-card">
+        <div class="daily-status-head">
+          <h3>Tickets por día</h3>
+          <span class="daily-limit-badge">
+            {{ fromDate || toDate ? 'Máx. 30 días' : 'Últimos 30 días' }}
+          </span>
+        </div>
+        @if (dailyByStatus().length === 0) {
+          <p class="chart-empty-note">Sin movimientos registrados para los filtros seleccionados.</p>
+        } @else {
+          <div class="daily-chart-wrap">
+            <canvas #dailyStatusChart></canvas>
+          </div>
+          <div class="stacked-legend">
+            @for (series of statusSeries; track series.key) {
+              <button
+                type="button"
+                class="legend-item"
+                [class.hidden-series]="hiddenSeries().has(series.key)"
+                (click)="toggleSeries(series.key)"
+              >
+                <span class="legend-swatch" [style.background-color]="series.color"></span>
+                <span [style.color]="series.color">{{ series.label }}</span>
+              </button>
+            }
+          </div>
+        }
+      </div>
     </div>
 
     <!-- Modal de detalle completo -->
@@ -209,7 +298,20 @@ import {
                 <div><label>Institución / CAPS</label><span>{{ d.institution || '—' }}</span></div>
                 <div><label>Estado actual</label><span class="status-badge" [ngClass]="d.status">{{ getStatusLabel(d.status) }}</span></div>
                 <div><label>Prioridad</label><span>{{ d.priority }}</span></div>
+                <div>
+                  <label>Etiquetas</label>
+                  <div class="tags-list">
+                    @for (tg of d.tags; track tg) {
+                      <span class="ticket-tag-chip static">{{ tg }}</span>
+                    } @empty {
+                      <span class="muted">Sin etiqueta</span>
+                    }
+                  </div>
+                </div>
                 <div><label>Creado</label><span>{{ d.created_at | date:'dd/MM/yyyy HH:mm' }}</span></div>
+                @if (d.reopened_at) {
+                  <div><label>Reabierto</label><span class="reopened-date-val">{{ d.reopened_at | date:'dd/MM/yyyy HH:mm' }}</span></div>
+                }
                 <div><label>Asignado actualmente</label><span>{{ d.assigned_agent?.name || 'Sin asignar' }}</span></div>
                 <div><label>Resuelto por</label><span>{{ d.resolved_by_agent?.name || 'Pendiente' }}</span></div>
                 <div><label>Tiempo de resolución</label><span>{{ formatDuration(d.resolution_seconds) }}</span></div>
@@ -308,10 +410,31 @@ import {
   `,
   styles: [`
     .page-container { display: flex; flex-direction: column; gap: 18px; }
-    .page-header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; }
+    .page-header { display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 12px; }
     h1 { margin: 0; font-family: var(--font-heading, sans-serif); font-size: 24px; color: #1e293b; }
     .subtitle { margin: 4px 0 0; font-size: 13.5px; color: #64748b; }
+    .header-right-stack { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
     .total-pill { background: #e2e8f0; color: #1e293b; padding: 6px 12px; border-radius: 999px; font-size: 12.5px; font-weight: 600; }
+    .filter-icon-actions { display: inline-flex; align-items: center; gap: 6px; }
+    .icon-filter-btn {
+      width: 32px;
+      height: 32px;
+      border-radius: 8px;
+      border: 1px solid #e2e8f0;
+      background: #ffffff;
+      color: #64748b;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+    }
+    .icon-filter-btn .material-icons { font-size: 18px; }
+    .icon-filter-btn.clear:hover {
+      background: #f8fafc;
+      border-color: #cbd5e1;
+      color: #334155;
+    }
 
     .filters-card {
       background: #ffffff;
@@ -374,30 +497,6 @@ import {
       background: #f0fdfa;
       color: #0f766e;
       font-weight: 600;
-    }
-
-    .btn-primary {
-      height: 38px;
-      padding: 0 16px;
-      border: none;
-      border-radius: 9px;
-      background: #0f766e;
-      color: #ffffff;
-      font-weight: 600;
-      font-size: 13px;
-      cursor: pointer;
-    }
-
-    .btn-ghost {
-      height: 38px;
-      padding: 0 14px;
-      border: 1px solid #cbd5e1;
-      border-radius: 9px;
-      background: #ffffff;
-      color: #475569;
-      font-weight: 600;
-      font-size: 13px;
-      cursor: pointer;
     }
 
     .table-card {
@@ -463,6 +562,8 @@ import {
     .status-badge.transferido { background: #dbeafe; color: #1e40af; }
     .status-badge.reabierto { background: #fce7f3; color: #9d174d; }
     .status-badge.resuelto { background: #e2e8f0; color: #334155; }
+    .mini-reopened { font-size: 10.5px; color: #9d174d; font-weight: 600; }
+    .reopened-date-val { color: #9d174d !important; }
     .mini-warn { font-size: 10.5px; font-weight: 700; color: #b91c1c; background: #fee2e2; padding: 1px 6px; border-radius: 4px; }
 
     .transfer-pill {
@@ -480,6 +581,28 @@ import {
 
     .participants-list { display: flex; flex-wrap: wrap; gap: 4px; max-width: 180px; }
     .participant-chip { background: #eff6ff; color: #1d4ed8; padding: 2px 7px; border-radius: 6px; font-size: 11px; font-weight: 500; }
+
+    .tags-list { display: flex; flex-wrap: wrap; gap: 4px; max-width: 180px; }
+    .ticket-tag-chip {
+      display: inline-flex;
+      align-items: center;
+      background: #f0fdfa;
+      color: #0f766e;
+      border: 1px solid #99f6e4;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background-color 0.14s ease, color 0.14s ease;
+    }
+    .ticket-tag-chip:hover:not(.static) {
+      background: #0f766e;
+      color: #ffffff;
+      border-color: #0f766e;
+    }
+    .ticket-tag-chip.static { cursor: default; }
 
     .btn-detail {
       border: 1px solid #cbd5e1;
@@ -512,6 +635,81 @@ import {
       font-weight: 600;
     }
     .pagination-btns button:disabled { opacity: 0.45; cursor: not-allowed; }
+
+    .daily-status-card {
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 14px;
+      padding: 20px 22px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .daily-status-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .daily-status-card h3 {
+      margin: 0;
+      font-family: var(--font-heading, sans-serif);
+      font-size: 16px;
+      font-weight: 700;
+      color: #1e293b;
+    }
+    .daily-limit-badge {
+      font-size: 11.5px;
+      font-weight: 600;
+      color: #64748b;
+      background: #f1f5f9;
+      padding: 3px 9px;
+      border-radius: 999px;
+    }
+    .daily-chart-wrap {
+      position: relative;
+      height: 230px;
+      width: 100%;
+    }
+    .chart-empty-note {
+      margin: 6px 0;
+      font-size: 13px;
+      color: #64748b;
+      text-align: center;
+      padding: 20px 0;
+    }
+    .stacked-legend {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-wrap: wrap;
+      gap: 14px;
+      padding-top: 2px;
+    }
+    .legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: transparent;
+      border: none;
+      padding: 2px 4px;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: opacity 0.15s ease;
+    }
+    .legend-item.hidden-series {
+      opacity: 0.35;
+      text-decoration: line-through;
+    }
+    .legend-swatch {
+      width: 10px;
+      height: 8px;
+      border-radius: 1.5px;
+      display: inline-block;
+      flex-shrink: 0;
+    }
 
     .state-box {
       padding: 48px;
@@ -646,25 +844,37 @@ import {
     .event-detail { font-size: 12px; color: #475569; }
   `]
 })
-export class OwnerTicketsComponent implements OnInit {
+export class OwnerTicketsComponent implements OnInit, OnDestroy {
   private readonly ownerService = inject(OwnerService);
+  private readonly ticketService = inject(TicketService);
   private readonly route = inject(ActivatedRoute);
+  private readonly router = inject(Router);
   private readonly destroyRef = inject(DestroyRef);
+
+  readonly dailyStatusChartRef = viewChild<ElementRef<HTMLCanvasElement>>('dailyStatusChart');
 
   readonly formatDuration = formatDuration;
   readonly getStatusLabel = getStatusLabel;
   readonly getEventTypeLabel = getEventTypeLabel;
   readonly shortId = shortId;
+  readonly statusSeries = STACKED_STATUS_SERIES;
 
   tickets = signal<OwnerTicketSummary[]>([]);
+  dailyByStatus = signal<DailyStatusCount[]>([]);
+  hiddenSeries = signal<Set<string>>(new Set());
+  availableTags = signal<TagOption[]>([]);
   total = signal(0);
   page = signal(1);
   totalPages = signal(1);
   loading = signal(false);
   errorMessage = signal<string | null>(null);
 
+  private dailyChart?: Chart;
+  private loadRequestSeq = 0;
+
   search = '';
   status = '';
+  tag = '';
   unassigned = false;
   unanswered = false;
   fromDate = '';
@@ -675,15 +885,57 @@ export class OwnerTicketsComponent implements OnInit {
   detail = signal<OwnerTicketDetail | null>(null);
   detailTab = signal<'chat' | 'transfers' | 'events'>('chat');
 
+  constructor() {
+    effect(() => {
+      const canvasRef = this.dailyStatusChartRef();
+      const rows = this.dailyByStatus();
+      const hidden = this.hiddenSeries();
+      this.renderDailyStatusChart(canvasRef?.nativeElement, rows, hidden);
+    });
+  }
+
   ngOnInit(): void {
-    const qp = this.route.snapshot.queryParams;
-    if (qp['status']) this.status = qp['status'];
-    if (qp['unassigned'] === 'true') this.unassigned = true;
-    if (qp['unanswered'] === 'true') this.unanswered = true;
-    if (qp['ticketId']) {
-      this.openDetail(qp['ticketId']);
-    }
-    this.loadTickets();
+    this.ticketService
+      .getTags()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: tags => this.availableTags.set((tags || []).filter(t => t.name && !/^[a-f0-9]{24}$/i.test(t.name))),
+        error: () => { }
+      });
+
+    this.route.queryParams
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe(qp => {
+        this.status = qp['status'] || '';
+        this.tag = qp['tag'] || '';
+        this.search = qp['search'] || '';
+        this.unassigned = qp['unassigned'] === 'true';
+        this.unanswered = qp['unanswered'] === 'true';
+        this.page.set(1);
+        if (qp['ticketId']) {
+          this.openDetail(qp['ticketId']);
+        }
+        this.loadTickets();
+      });
+  }
+
+  ngOnDestroy(): void {
+    this.dailyChart?.destroy();
+    this.dailyChart = undefined;
+  }
+
+  toggleSeries(key: string): void {
+    this.hiddenSeries.update(prev => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }
+
+  filterByTag(tagName: string): void {
+    this.tag = tagName;
+    this.applyFilters();
   }
 
   applyFilters(): void {
@@ -694,12 +946,23 @@ export class OwnerTicketsComponent implements OnInit {
   resetFilters(): void {
     this.search = '';
     this.status = '';
+    this.tag = '';
     this.unassigned = false;
     this.unanswered = false;
     this.fromDate = '';
     this.toDate = '';
     this.page.set(1);
-    this.loadTickets();
+
+    const hasQueryParams = Object.keys(this.route.snapshot.queryParams || {}).length > 0;
+    if (hasQueryParams) {
+      this.router.navigate([], {
+        relativeTo: this.route,
+        queryParams: {},
+        replaceUrl: true
+      });
+    } else {
+      this.loadTickets();
+    }
   }
 
   goToPage(p: number): void {
@@ -708,6 +971,7 @@ export class OwnerTicketsComponent implements OnInit {
   }
 
   loadTickets(): void {
+    const seq = ++this.loadRequestSeq;
     this.loading.set(true);
     this.errorMessage.set(null);
 
@@ -716,6 +980,7 @@ export class OwnerTicketsComponent implements OnInit {
         page: this.page(),
         limit: 20,
         status: this.status || undefined,
+        tag: this.tag || undefined,
         search: this.search.trim() || undefined,
         unassigned: this.unassigned || undefined,
         unanswered: this.unanswered || undefined,
@@ -725,12 +990,15 @@ export class OwnerTicketsComponent implements OnInit {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: res => {
+          if (seq !== this.loadRequestSeq) return;
           this.tickets.set(res.items || []);
+          this.dailyByStatus.set(res.daily_by_status || []);
           this.total.set(res.total || 0);
           this.totalPages.set(res.total_pages || 1);
           this.loading.set(false);
         },
         error: err => {
+          if (seq !== this.loadRequestSeq) return;
           this.loading.set(false);
           this.errorMessage.set(err.error?.error || 'Error cargando listado de tickets.');
         }
@@ -761,5 +1029,86 @@ export class OwnerTicketsComponent implements OnInit {
   closeDetail(): void {
     this.showDetailModal.set(false);
     this.detail.set(null);
+  }
+
+  private renderDailyStatusChart(
+    canvas: HTMLCanvasElement | undefined,
+    rows: DailyStatusCount[],
+    hidden: Set<string>
+  ): void {
+    this.dailyChart?.destroy();
+    this.dailyChart = undefined;
+    if (!canvas || rows.length === 0) {
+      return;
+    }
+
+    const visibleRows = rows.slice(-30);
+    const labels = visibleRows.map(r => this.formatShortDayMonth(r.date));
+
+    this.dailyChart = new Chart(canvas, {
+      type: 'bar',
+      data: {
+        labels,
+        datasets: this.statusSeries.map(series => ({
+          label: series.label,
+          data: visibleRows.map(r => r[series.key] || 0),
+          backgroundColor: series.color,
+          maxBarThickness: 28,
+          borderSkipped: false,
+          hidden: hidden.has(series.key)
+        }))
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        interaction: {
+          mode: 'index',
+          intersect: false
+        },
+        plugins: {
+          legend: { display: false },
+          tooltip: {
+            callbacks: {
+              title: items => {
+                const idx = items[0]?.dataIndex ?? 0;
+                const rawDate = visibleRows[idx]?.date;
+                if (!rawDate) return '';
+                const [y, m, d] = rawDate.split('-');
+                return `${d}/${m}/${y}`;
+              },
+              footer: items => {
+                const sum = items.reduce((acc, it) => acc + (Number(it.parsed.y) || 0), 0);
+                return `Tickets del día: ${sum}`;
+              }
+            }
+          }
+        },
+        scales: {
+          x: {
+            stacked: true,
+            grid: { display: false },
+            border: { color: '#e2e8f0' },
+            ticks: { color: '#64748b', font: { size: 12 } }
+          },
+          y: {
+            stacked: true,
+            beginAtZero: true,
+            border: { display: false },
+            grid: { color: '#e2e8f0' },
+            ticks: {
+              precision: 0,
+              color: '#64748b',
+              font: { size: 12 }
+            }
+          }
+        }
+      }
+    });
+  }
+
+  private formatShortDayMonth(dateStr: string): string {
+    const parts = (dateStr || '').split('-');
+    if (parts.length !== 3) return dateStr;
+    return `${parts[2]}/${parts[1]}`;
   }
 }

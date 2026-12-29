@@ -58,7 +58,6 @@ export function getEventTypeLabel(eventType: string): string {
     TICKET_MESSAGE_USER: 'Mensaje del usuario',
     TICKET_MESSAGE_AGENT: 'Respuesta de agente',
     TRANSFER_COMPLETED: 'Transferencia completada',
-    TRANSFER_CANCELLED: 'Intento de transferencia cancelado',
     TRANSFER_FAILED: 'Error en transferencia',
     CLOSE_REQUESTED: 'Cierre propuesto',
     CLOSE_REJECTED: 'Cierre rechazado por usuario',

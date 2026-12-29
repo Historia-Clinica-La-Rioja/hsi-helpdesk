@@ -1,10 +1,8 @@
 import {
   Component,
   DestroyRef,
-  ElementRef,
-  OnDestroy,
   OnInit,
-  ViewChild,
+  computed,
   inject,
   signal
 } from '@angular/core';
@@ -13,16 +11,14 @@ import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { forkJoin } from 'rxjs';
-import { Chart, registerables } from 'chart.js';
 import {
+  OwnerAgentRef,
   OwnerService,
   OwnerTransferRecord,
   OwnerTransferStatsResponse,
   PeriodQuery
 } from '../../../../core/services/owner.service';
 import { getStatusLabel, shortId } from '../../owner-format.utils';
-
-Chart.register(...registerables);
 
 @Component({
   selector: 'app-owner-transfers',
@@ -33,7 +29,7 @@ Chart.register(...registerables);
       <div class="page-header">
         <div>
           <h1>Transferencias de Tickets</h1>
-          <p class="subtitle">Auditoría completa de derivaciones efectivas, intentos cancelados/fallidos y rebotes entre agentes</p>
+          <p class="subtitle">Auditoría completa de derivaciones entre agentes</p>
         </div>
 
         <div class="period-controls">
@@ -73,11 +69,6 @@ Chart.register(...registerables);
               <span class="kpi-value">{{ s.total_effective_transfers }}</span>
               <span class="kpi-note">Movimientos concretados</span>
             </div>
-            <div class="kpi-card cancelled">
-              <span class="kpi-label">Intentos cancelados</span>
-              <span class="kpi-value">{{ s.total_cancelled_attempts }}</span>
-              <span class="kpi-note">Botón abierto sin confirmar</span>
-            </div>
             <div class="kpi-card failed">
               <span class="kpi-label">Intentos fallidos</span>
               <span class="kpi-value">{{ s.total_failed_attempts }}</span>
@@ -96,17 +87,39 @@ Chart.register(...registerables);
           </div>
 
           <div class="two-col-grid">
+            <!-- Transferencias enviadas y recibidas por agente (izquierda) -->
             <div class="panel-card">
-              <h3>Transferencias efectivas por día</h3>
-              @if (s.transfers_by_day.length === 0) {
-                <p class="empty-note">Sin transferencias en el período seleccionado.</p>
+              <h3>Transferencias por agente</h3>
+              @if (s.most_using_agents.length === 0) {
+                <p class="empty-note">Sin actividad de agentes en el período.</p>
               } @else {
-                <div class="chart-wrap">
-                  <canvas #transfersChart></canvas>
+                <div class="table-scroll compact-scroll">
+                  <table class="data-table">
+                    <thead>
+                      <tr>
+                        <th>Agente</th>
+                        <th class="center">Efectivas enviadas</th>
+                        <th class="center">Recibidas</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      @for (a of s.most_using_agents; track a.agent_id) {
+                        <tr>
+                          <td>
+                            <div class="strong-text">{{ a.agent_name }}</div>
+                            <div class="sub">{{ a.username }}</div>
+                          </td>
+                          <td class="center"><span class="pill blue">{{ a.transfers_sent }}</span></td>
+                          <td class="center"><span class="pill green">{{ a.transfers_received }}</span></td>
+                        </tr>
+                      }
+                    </tbody>
+                  </table>
                 </div>
               }
             </div>
 
+            <!-- Frecuencia entre agentes (derecha) -->
             <div class="panel-card">
               <h3>Frecuencia entre agentes (Origen → Destino)</h3>
               @if (s.pair_frequencies.length === 0) {
@@ -135,93 +148,12 @@ Chart.register(...registerables);
               }
             </div>
           </div>
-
-          <div class="panel-card">
-            <h3>Uso de transferencia por agente (efectivas vs. intentos)</h3>
-            <div class="table-scroll">
-              <table class="data-table">
-                <thead>
-                  <tr>
-                    <th>Agente</th>
-                    <th class="center">Efectivas enviadas</th>
-                    <th class="center">Recibidas</th>
-                    <th class="center">Usos del botón</th>
-                    <th class="center">Cancelados</th>
-                    <th class="center">Fallidos</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  @for (a of s.per_agent; track a.agent_id) {
-                    <tr>
-                      <td>
-                        <strong>{{ a.agent_name }}</strong>
-                        <div class="sub">{{ a.username }}</div>
-                      </td>
-                      <td class="center"><span class="pill blue">{{ a.transfers_sent }}</span></td>
-                      <td class="center"><span class="pill teal">{{ a.transfers_received }}</span></td>
-                      <td class="center">{{ a.button_uses_total }}</td>
-                      <td class="center">{{ a.cancelled_attempts }}</td>
-                      <td class="center">{{ a.failed_attempts }}</td>
-                    </tr>
-                  } @empty {
-                    <tr><td colspan="6" class="empty-cell">No hay agentes registrados.</td></tr>
-                  }
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-          <div class="panel-card">
-            <h3>Tickets con mayor cantidad de transferencias (rebotes)</h3>
-            <div class="table-scroll">
-              <table class="data-table">
-                <thead>
-                  <tr>
-                    <th>Ticket</th>
-                    <th>Estado</th>
-                    <th class="center">Transf.</th>
-                    <th>Participantes</th>
-                    <th>Asignado final</th>
-                    <th>Resuelto por</th>
-                    <th></th>
-                  </tr>
-                </thead>
-                <tbody>
-                  @for (t of s.most_transferred_tickets; track t.ticket_id) {
-                    <tr>
-                      <td>
-                        <span class="code-badge">{{ shortId(t.ticket_id) }}</span>
-                        <div class="strong-text">{{ t.title }}</div>
-                      </td>
-                      <td><span class="status-badge" [ngClass]="t.status">{{ getStatusLabel(t.status) }}</span></td>
-                      <td class="center"><span class="pill warn">{{ t.transfer_count }}</span></td>
-                      <td>
-                        <div class="chips-wrap">
-                          @for (p of t.participating_agents; track p.id) {
-                            <span class="chip">{{ p.name }}</span>
-                          }
-                        </div>
-                      </td>
-                      <td>{{ t.current_assigned?.name || 'Sin asignar' }}</td>
-                      <td>{{ t.resolved_by?.name || 'Pendiente' }}</td>
-                      <td>
-                        <a class="link-btn" [routerLink]="['/owner/tickets']" [queryParams]="{ ticketId: t.ticket_id }">
-                          Ver ticket
-                        </a>
-                      </td>
-                    </tr>
-                  } @empty {
-                    <tr><td colspan="7" class="empty-cell">Ningún ticket fue transferido en este período.</td></tr>
-                  }
-                </tbody>
-              </table>
-            </div>
-          </div>
         }
 
+        <!-- Card unificada: Historial cronológico + rebotes sin repetir columnas -->
         <div class="panel-card">
           <div class="card-head">
-            <h3>Historial cronológico completo de transferencias ({{ totalHistory() }})</h3>
+            <h3>Historial cronológico y detalle de transferencias ({{ totalHistory() }})</h3>
           </div>
           @if (history().length === 0) {
             <p class="empty-note">No hay eventos de transferencia en el rango seleccionado.</p>
@@ -232,11 +164,14 @@ Chart.register(...registerables);
                   <tr>
                     <th>Fecha y hora</th>
                     <th>Ticket</th>
+                    <th>Estado</th>
                     <th>Origen</th>
                     <th>Destino</th>
                     <th>Motivo</th>
-                    <th class="center">Total ticket</th>
+                    <th class="center">Transf.</th>
+                    <th>Participantes</th>
                     <th>Asignado / Resuelto</th>
+                    <th></th>
                   </tr>
                 </thead>
                 <tbody>
@@ -244,18 +179,37 @@ Chart.register(...registerables);
                     <tr>
                       <td class="nowrap">{{ h.created_at | date:'dd/MM/yyyy HH:mm' }}</td>
                       <td>
-                        <a class="ticket-link" [routerLink]="['/owner/tickets']" [queryParams]="{ ticketId: h.ticket_id }">
-                          {{ shortId(h.ticket_id) }}
-                        </a>
-                        <div class="sub">{{ h.ticket_title }}</div>
+                        <span class="code-badge">{{ shortId(h.ticket_id) }}</span>
+                        <div class="strong-text">{{ h.ticket_title }}</div>
+                      </td>
+                      <td>
+                        <span class="status-badge" [ngClass]="h.ticket_status">{{ getStatusLabel(h.ticket_status) }}</span>
                       </td>
                       <td>{{ h.from_agent?.name || '—' }}</td>
                       <td><strong>{{ h.to_agent?.name || '—' }}</strong></td>
                       <td class="reason-cell">{{ h.reason || 'Sin motivo' }}</td>
-                      <td class="center">{{ h.ticket_transfer_total }}</td>
+                      <td class="center">
+                        <span class="pill" [class.warn]="h.ticket_transfer_total >= 2" [class.blue]="h.ticket_transfer_total < 2">
+                          {{ h.ticket_transfer_total }}
+                        </span>
+                      </td>
                       <td>
-                        <div class="sub">Actual: {{ h.current_assigned?.name || '—' }}</div>
+                        <div class="chips-wrap">
+                          @for (p of getParticipants(h); track p.id) {
+                            <span class="chip">{{ p.name }}</span>
+                          } @empty {
+                            <span class="sub">—</span>
+                          }
+                        </div>
+                      </td>
+                      <td>
+                        <div class="sub">Actual: {{ h.current_assigned?.name || 'Sin asignar' }}</div>
                         <div class="sub">Resolvió: {{ h.resolved_by?.name || 'Pendiente' }}</div>
+                      </td>
+                      <td class="nowrap">
+                        <a class="link-btn" [routerLink]="['/owner/tickets']" [queryParams]="{ ticketId: h.ticket_id }">
+                          Ver ticket
+                        </a>
                       </td>
                     </tr>
                   }
@@ -289,10 +243,9 @@ Chart.register(...registerables);
     .custom-dates input { border: 1px solid #cbd5e1; border-radius: 6px; padding: 4px 6px; font-size: 12px; }
     .btn-primary { background: #0f766e; color: #fff; border: none; border-radius: 6px; padding: 5px 10px; font-size: 12px; font-weight: 600; cursor: pointer; }
 
-    .kpi-row { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px; }
+    .kpi-row { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 12px; }
     .kpi-card { background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 14px 16px; display: flex; flex-direction: column; gap: 4px; }
     .kpi-card.effective { border-left: 4px solid #2563eb; }
-    .kpi-card.cancelled { border-left: 4px solid #f59e0b; }
     .kpi-card.failed { border-left: 4px solid #dc2626; }
     .kpi-card.highlight { border-left: 4px solid #0f766e; }
     .kpi-label { font-size: 12px; color: #64748b; font-weight: 600; }
@@ -300,10 +253,9 @@ Chart.register(...registerables);
     .kpi-text { font-size: 16px; font-weight: 700; color: #0f172a; }
     .kpi-note { font-size: 11.5px; color: #94a3b8; }
 
-    .two-col-grid { display: grid; grid-template-columns: 1.4fr 1fr; gap: 16px; }
+    .two-col-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 16px; }
     .panel-card { background: #fff; border: 1px solid #e2e8f0; border-radius: 14px; padding: 18px 20px; display: flex; flex-direction: column; gap: 12px; }
     .panel-card h3 { margin: 0; font-size: 15px; font-family: var(--font-heading, sans-serif); color: #1e293b; }
-    .chart-wrap { position: relative; height: 240px; width: 100%; }
 
     .table-scroll { overflow-x: auto; }
     .compact-scroll { max-height: 240px; overflow-y: auto; }
@@ -314,11 +266,11 @@ Chart.register(...registerables);
     .nowrap { white-space: nowrap; }
     .sub { font-size: 11.5px; color: #64748b; }
     .strong-text { font-weight: 600; color: #0f172a; margin-top: 2px; }
-    .reason-cell { max-width: 240px; color: #334155; }
+    .reason-cell { max-width: 220px; color: #334155; }
 
     .pill { display: inline-flex; min-width: 26px; justify-content: center; padding: 2px 8px; border-radius: 999px; font-weight: 700; font-size: 12px; }
     .pill.blue { background: #dbeafe; color: #1d4ed8; }
-    .pill.teal { background: #ccfbf1; color: #0f766e; }
+    .pill.green { background: #d1fae5; color: #047857; }
     .pill.warn { background: #fef3c7; color: #b45309; }
 
     .code-badge { font-family: monospace; font-size: 11px; font-weight: 700; background: #e2e8f0; color: #334155; padding: 2px 6px; border-radius: 5px; }
@@ -329,10 +281,10 @@ Chart.register(...registerables);
     .status-badge.reabierto { background: #fce7f3; color: #9d174d; }
     .status-badge.resuelto { background: #e2e8f0; color: #334155; }
 
-    .chips-wrap { display: flex; flex-wrap: wrap; gap: 4px; }
+    .chips-wrap { display: flex; flex-wrap: wrap; gap: 4px; max-width: 190px; }
     .chip { background: #eff6ff; color: #1d4ed8; padding: 2px 7px; border-radius: 6px; font-size: 11px; }
-    .link-btn, .ticket-link { color: #0f766e; font-weight: 600; text-decoration: none; font-size: 12.5px; }
-    .link-btn:hover, .ticket-link:hover { text-decoration: underline; }
+    .link-btn { color: #0f766e; font-weight: 600; text-decoration: none; font-size: 12.5px; }
+    .link-btn:hover { text-decoration: underline; }
 
     .pagination-bar { display: flex; justify-content: space-between; align-items: center; padding-top: 8px; font-size: 13px; color: #475569; }
     .pagination-btns { display: flex; gap: 8px; }
@@ -344,17 +296,11 @@ Chart.register(...registerables);
     .spin { animation: spin 1s linear infinite; }
     @keyframes spin { to { transform: rotate(360deg); } }
     .error-banner { background: #fef2f2; border: 1px solid #fecaca; color: #b91c1c; padding: 12px; border-radius: 10px; font-size: 13px; }
-
-    @media (max-width: 980px) {
-      .two-col-grid { grid-template-columns: 1fr; }
-    }
   `]
 })
-export class OwnerTransfersComponent implements OnInit, OnDestroy {
+export class OwnerTransfersComponent implements OnInit {
   private readonly ownerService = inject(OwnerService);
   private readonly destroyRef = inject(DestroyRef);
-
-  @ViewChild('transfersChart') transfersChartRef?: ElementRef<HTMLCanvasElement>;
 
   readonly getStatusLabel = getStatusLabel;
   readonly shortId = shortId;
@@ -371,14 +317,51 @@ export class OwnerTransfersComponent implements OnInit, OnDestroy {
   page = signal(1);
   totalPages = signal(1);
 
-  private chart?: Chart;
+  private readonly participantsByTicket = computed(() => {
+    const byTicket = new Map<string, Map<string, OwnerAgentRef>>();
+    const addAgent = (ticketId: string, agent?: OwnerAgentRef | null) => {
+      if (!ticketId || !agent?.id) return;
+      let agentsMap = byTicket.get(ticketId);
+      if (!agentsMap) {
+        agentsMap = new Map<string, OwnerAgentRef>();
+        byTicket.set(ticketId, agentsMap);
+      }
+      agentsMap.set(agent.id, agent);
+    };
+
+    for (const item of this.stats()?.most_transferred_tickets || []) {
+      for (const p of item.participating_agents || []) {
+        addAgent(item.ticket_id, p);
+      }
+    }
+
+    for (const h of this.history()) {
+      for (const p of h.participating_agents || []) {
+        addAgent(h.ticket_id, p);
+      }
+      addAgent(h.ticket_id, h.from_agent);
+      addAgent(h.ticket_id, h.to_agent);
+    }
+
+    const result = new Map<string, OwnerAgentRef[]>();
+    byTicket.forEach((agentsMap, ticketId) => {
+      const sorted = Array.from(agentsMap.values()).sort((a, b) =>
+        a.name.localeCompare(b.name, 'es')
+      );
+      result.set(ticketId, sorted);
+    });
+    return result;
+  });
+
+  getParticipants(h: OwnerTransferRecord): OwnerAgentRef[] {
+    if (h.participating_agents && h.participating_agents.length > 0) {
+      return h.participating_agents;
+    }
+    return this.participantsByTicket().get(h.ticket_id) ?? [];
+  }
 
   ngOnInit(): void {
     this.reloadAll();
-  }
-
-  ngOnDestroy(): void {
-    this.chart?.destroy();
   }
 
   selectPeriod(p: NonNullable<PeriodQuery['period']>): void {
@@ -411,7 +394,6 @@ export class OwnerTransfersComponent implements OnInit, OnDestroy {
           this.totalHistory.set(list.total || 0);
           this.totalPages.set(list.total_pages || 1);
           this.loading.set(false);
-          setTimeout(() => this.renderChart(stats), 0);
         },
         error: err => {
           this.loading.set(false);
@@ -441,31 +423,5 @@ export class OwnerTransfersComponent implements OnInit, OnDestroy {
       if (this.customTo) query.to = this.customTo;
     }
     return query;
-  }
-
-  private renderChart(stats: OwnerTransferStatsResponse): void {
-    this.chart?.destroy();
-    if (!this.transfersChartRef?.nativeElement || stats.transfers_by_day.length === 0) return;
-
-    this.chart = new Chart(this.transfersChartRef.nativeElement, {
-      type: 'bar',
-      data: {
-        labels: stats.transfers_by_day.map(d => d.date),
-        datasets: [
-          {
-            label: 'Transferencias efectivas',
-            data: stats.transfers_by_day.map(d => d.count),
-            backgroundColor: '#2563eb',
-            borderRadius: 6
-          }
-        ]
-      },
-      options: {
-        responsive: true,
-        maintainAspectRatio: false,
-        plugins: { legend: { display: false } },
-        scales: { y: { beginAtZero: true, ticks: { precision: 0 } } }
-      }
-    });
   }
 }

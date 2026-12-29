@@ -10,6 +10,25 @@ type DailyCount struct {
 type NamedCount struct {
 	Name  string `json:"name"`
 	Count int64  `json:"count"`
+	Type  string `json:"type,omitempty"`
+}
+
+type OwnerTopUserStat struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Username    string `json:"username"`
+	Institution string `json:"institution"`
+	Count       int64  `json:"count"`
+}
+
+type UserResolutionPerspective struct {
+	FirstResponseResolved     int64   `json:"first_response_resolved"`
+	FirstResponseResolvedPct  int     `json:"first_response_resolved_pct"`
+	RequiredReopen            int64   `json:"required_reopen"`
+	RequiredReopenPct         int     `json:"required_reopen_pct"`
+	ClosedWithoutUserReply    int64   `json:"closed_without_user_reply"`
+	ClosedWithoutUserReplyPct int     `json:"closed_without_user_reply_pct"`
+	AvgMessagesToResolution   float64 `json:"avg_messages_to_resolution"`
 }
 
 type OwnerDashboardResponse struct {
@@ -18,6 +37,9 @@ type OwnerDashboardResponse struct {
 	PendingReplyTickets  int64        `json:"pending_reply_tickets"`
 	InProgressTickets    int64        `json:"in_progress_tickets"`
 	TransferredTickets   int64        `json:"transferred_tickets"`
+	ReopenedTickets      int64        `json:"reopened_tickets"`
+	GlobalResolutionRate float64      `json:"global_resolution_rate"`
+	AvgTicketsPerDay     float64      `json:"avg_tickets_per_day"`
 	TotalTransfers       int64        `json:"total_transfers"`
 	TotalAgents          int64        `json:"total_agents"`
 	OnlineAgents         int64        `json:"online_agents"`
@@ -25,14 +47,18 @@ type OwnerDashboardResponse struct {
 	UnassignedTickets    int64        `json:"unassigned_tickets"`
 	TicketsByStatus      []NamedCount `json:"tickets_by_status"`
 	TicketsByDay         []DailyCount `json:"tickets_by_day"`
-	TransfersByDay       []DailyCount `json:"transfers_by_day"`
-	TopInstitutions      []NamedCount `json:"top_institutions"`
+	TransfersByDay       []DailyCount              `json:"transfers_by_day"`
+	TopInstitutions      []NamedCount              `json:"top_institutions"`
+	InstitutionTypes     []NamedCount              `json:"institution_types"`
+	TopUsers             []OwnerTopUserStat        `json:"top_users"`
+	UserResolution       UserResolutionPerspective `json:"user_resolution"`
 }
 
 type OwnerTicketFilter struct {
 	Page       int
 	Limit      int
 	Status     string
+	Tag        string
 	Search     string
 	Unassigned bool
 	Unanswered bool
@@ -52,6 +78,7 @@ type OwnerTicketSummary struct {
 	Institution        string          `json:"institution"`
 	Priority           string          `json:"priority"`
 	Status             string          `json:"status"`
+	Tags               []string        `json:"tags"`
 	CreatorID          string          `json:"creator_id"`
 	CreatorName        string          `json:"creator_name"`
 	CreatorUsername    string          `json:"creator_username"`
@@ -60,18 +87,29 @@ type OwnerTicketSummary struct {
 	AssignedAgent      *OwnerAgentRef  `json:"assigned_agent,omitempty"`
 	ResolvedByAgent    *OwnerAgentRef  `json:"resolved_by_agent,omitempty"`
 	ResolvedAt         *time.Time      `json:"resolved_at,omitempty"`
+	ReopenedAt         *time.Time      `json:"reopened_at,omitempty"`
 	ResolutionSeconds  *int64          `json:"resolution_seconds,omitempty"`
 	TransferCount      int             `json:"transfer_count"`
 	HasAgentResponse   bool            `json:"has_agent_response"`
 	ParticipatingAgents []OwnerAgentRef `json:"participating_agents"`
 }
 
+type DailyStatusCount struct {
+	Date        string `json:"date"`
+	Resuelto    int64  `json:"resuelto"`
+	Transferido int64  `json:"transferido"`
+	Reabierto   int64  `json:"reabierto"`
+	EnProgreso  int64  `json:"en_progreso"`
+	Abierto     int64  `json:"abierto"`
+}
+
 type OwnerTicketListResponse struct {
-	Items      []OwnerTicketSummary `json:"items"`
-	Total      int64                `json:"total"`
-	Page       int                  `json:"page"`
-	Limit      int                  `json:"limit"`
-	TotalPages int                  `json:"total_pages"`
+	Items         []OwnerTicketSummary `json:"items"`
+	Total         int64                `json:"total"`
+	Page          int                  `json:"page"`
+	Limit         int                  `json:"limit"`
+	TotalPages    int                  `json:"total_pages"`
+	DailyByStatus []DailyStatusCount   `json:"daily_by_status"`
 }
 
 type OwnerTicketMessage struct {
@@ -103,7 +141,6 @@ type OwnerTicketEventView struct {
 type OwnerTicketDetail struct {
 	OwnerTicketSummary
 	Description    string                 `json:"description"`
-	Tags           []string               `json:"tags"`
 	Attachments    []string               `json:"attachments"`
 	TransferReason string                 `json:"transfer_reason,omitempty"`
 	Messages       []OwnerTicketMessage   `json:"messages"`
@@ -112,17 +149,18 @@ type OwnerTicketDetail struct {
 }
 
 type OwnerTransferRecord struct {
-	ID                  string         `json:"id"`
-	TicketID            string         `json:"ticket_id"`
-	TicketTitle         string         `json:"ticket_title"`
-	TicketStatus        string         `json:"ticket_status"`
-	TicketTransferTotal int            `json:"ticket_transfer_total"`
-	FromAgent           *OwnerAgentRef `json:"from_agent,omitempty"`
-	ToAgent             *OwnerAgentRef `json:"to_agent,omitempty"`
-	CurrentAssigned     *OwnerAgentRef `json:"current_assigned,omitempty"`
-	ResolvedBy          *OwnerAgentRef `json:"resolved_by,omitempty"`
-	Reason              string         `json:"reason,omitempty"`
-	CreatedAt           time.Time      `json:"created_at"`
+	ID                  string          `json:"id"`
+	TicketID            string          `json:"ticket_id"`
+	TicketTitle         string          `json:"ticket_title"`
+	TicketStatus        string          `json:"ticket_status"`
+	TicketTransferTotal int             `json:"ticket_transfer_total"`
+	FromAgent           *OwnerAgentRef  `json:"from_agent,omitempty"`
+	ToAgent             *OwnerAgentRef  `json:"to_agent,omitempty"`
+	CurrentAssigned     *OwnerAgentRef  `json:"current_assigned,omitempty"`
+	ResolvedBy          *OwnerAgentRef  `json:"resolved_by,omitempty"`
+	ParticipatingAgents []OwnerAgentRef `json:"participating_agents"`
+	Reason              string          `json:"reason,omitempty"`
+	CreatedAt           time.Time       `json:"created_at"`
 }
 
 type OwnerTransferListResponse struct {
@@ -134,14 +172,13 @@ type OwnerTransferListResponse struct {
 }
 
 type AgentTransferStat struct {
-	AgentID              string `json:"agent_id"`
-	AgentName            string `json:"agent_name"`
-	Username             string `json:"username"`
-	TransfersSent        int64  `json:"transfers_sent"`
-	TransfersReceived    int64  `json:"transfers_received"`
-	ButtonUsesTotal      int64  `json:"button_uses_total"`
-	CancelledAttempts    int64  `json:"cancelled_attempts"`
-	FailedAttempts       int64  `json:"failed_attempts"`
+	AgentID           string `json:"agent_id"`
+	AgentName         string `json:"agent_name"`
+	Username          string `json:"username"`
+	TransfersSent     int64  `json:"transfers_sent"`
+	TransfersReceived int64  `json:"transfers_received"`
+	ButtonUsesTotal   int64  `json:"button_uses_total"`
+	FailedAttempts    int64  `json:"failed_attempts"`
 }
 
 type TicketTransferStat struct {
@@ -162,7 +199,6 @@ type TransferPairStat struct {
 
 type OwnerTransferStatsResponse struct {
 	TotalEffectiveTransfers int64                `json:"total_effective_transfers"`
-	TotalCancelledAttempts  int64                `json:"total_cancelled_attempts"`
 	TotalFailedAttempts     int64                `json:"total_failed_attempts"`
 	MostUsingAgents         []AgentTransferStat  `json:"most_using_agents"`
 	LeastUsingAgents        []AgentTransferStat  `json:"least_using_agents"`
@@ -178,24 +214,59 @@ type OwnerAgentMonitor struct {
 	Username              string     `json:"username"`
 	Role                  string     `json:"role"`
 	Specialization        string     `json:"specialization"`
+	Institutions          []string   `json:"institutions,omitempty"`
 	IsActive              bool       `json:"is_active"`
 	IsOnline              bool       `json:"is_online"`
 	LastActivityAt        *time.Time `json:"last_activity_at,omitempty"`
 	AssignedTickets       int64      `json:"assigned_tickets"`
 	AttendedTickets       int64      `json:"attended_tickets"`
 	ResolvedTickets       int64      `json:"resolved_tickets"`
+	ReopenedTickets       int64      `json:"reopened_tickets"`
 	TransferredOutTickets int64      `json:"transferred_out_tickets"`
 	TransferredInTickets  int64      `json:"transferred_in_tickets"`
+	TransferRate          float64    `json:"transfer_rate"`
 	TransferButtonUses    int64      `json:"transfer_button_uses"`
-	TransferCancelled     int64      `json:"transfer_cancelled"`
 	TransferFailed        int64      `json:"transfer_failed"`
 	AvgResolutionSeconds  int64      `json:"avg_resolution_seconds"`
 }
 
+type HourlyActivityBucket struct {
+	Hour  int    `json:"hour"`
+	Label string `json:"label"`
+	Count int64  `json:"count"`
+}
+
+type TimeSlotActivityStat struct {
+	Slot       string  `json:"slot"`
+	Count      int64   `json:"count"`
+	Percentage float64 `json:"percentage"`
+}
+
+type InactivityPeriod struct {
+	StartAt         time.Time `json:"start_at"`
+	EndAt           time.Time `json:"end_at"`
+	DurationSeconds int64     `json:"duration_seconds"`
+	IsCurrent       bool      `json:"is_current,omitempty"`
+}
+
+type AgentDailyPerformance struct {
+	Date           string `json:"date"`
+	Attended       int64  `json:"attended"`
+	Resolved       int64  `json:"resolved"`
+	TransferredOut int64  `json:"transferred_out"`
+}
+
 type OwnerAgentActivityResponse struct {
-	Agent         OwnerAgentMonitor      `json:"agent"`
-	RecentTickets []OwnerTicketSummary   `json:"recent_tickets"`
-	RecentEvents  []OwnerTicketEventView `json:"recent_events"`
+	Agent              OwnerAgentMonitor       `json:"agent"`
+	RecentTickets      []OwnerTicketSummary    `json:"recent_tickets"`
+	RecentEvents       []OwnerTicketEventView  `json:"recent_events"`
+	DailyPerformance   []AgentDailyPerformance `json:"daily_performance"`
+	HourlyDistribution []HourlyActivityBucket  `json:"hourly_distribution"`
+	TimeSlots          []TimeSlotActivityStat  `json:"time_slots"`
+	InactivityPeriods  []InactivityPeriod      `json:"inactivity_periods"`
+	TotalInactiveSecs  int64                   `json:"total_inactive_seconds"`
+	LongestGapSecs     int64                   `json:"longest_gap_seconds"`
+	CurrentIdleSecs    int64                   `json:"current_idle_seconds"`
 }
 
 type OwnerAgentRankingResponse struct {
@@ -214,6 +285,7 @@ type OwnerUserDTO struct {
 	Role           string     `json:"role"`
 	DNI            string     `json:"dni,omitempty"`
 	Specialization string     `json:"specialization,omitempty"`
+	HasPassword    bool       `json:"has_password"`
 	IsActive       bool       `json:"is_active"`
 	IsOnline       bool       `json:"is_online"`
 	LastSeenAt     *time.Time `json:"last_seen_at,omitempty"`
@@ -266,6 +338,12 @@ type FaqFrequencyItem struct {
 	OriginalQuestions  []string `json:"original_questions"`
 }
 
+type TagStatItem struct {
+	Tag        string  `json:"tag"`
+	Count      int64   `json:"count"`
+	Percentage float64 `json:"percentage"`
+}
+
 type OwnerFaqStatsResponse struct {
 	Source         string             `json:"source"`
 	Period         string             `json:"period"`
@@ -275,4 +353,5 @@ type OwnerFaqStatsResponse struct {
 	UniqueGroups   int                `json:"unique_groups"`
 	Ranking        []FaqFrequencyItem `json:"ranking"`
 	EvolutionByDay []DailyCount       `json:"evolution_by_day"`
+	TagRanking     []TagStatItem      `json:"tag_ranking,omitempty"`
 }

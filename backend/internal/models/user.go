@@ -30,6 +30,9 @@ type User struct {
 	Specialization       string             `bson:"specialization,omitempty" json:"specialization,omitempty"`
 	ActiveChats          int                `bson:"-" json:"active_chats"`
 	HSIID                int                `bson:"id,omitempty" json:"hsi_id,omitempty"`
+	Deleted              bool               `bson:"deleted,omitempty" json:"-"`
+	CreatedOn            *time.Time         `bson:"created_on,omitempty" json:"-"`
+	UpdatedOn            *time.Time         `bson:"updated_on,omitempty" json:"-"`
 	CreatedAt            *time.Time         `bson:"created_at,omitempty" json:"created_at,omitempty"`
 	UpdatedAt            *time.Time         `bson:"updated_at,omitempty" json:"updated_at,omitempty"`
 	LastSeenAt           *time.Time         `bson:"last_seen_at,omitempty" json:"last_seen_at,omitempty"`

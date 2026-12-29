@@ -12,6 +12,7 @@
 # ==========================================
 # Binarios
 /backend/bin/
+/backend/main
 *.exe
 *.exe~
 *.dll

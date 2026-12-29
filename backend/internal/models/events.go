@@ -12,7 +12,6 @@ const (
 	EventTicketMessageUser  = "TICKET_MESSAGE_USER"
 	EventTicketMessageAgent = "TICKET_MESSAGE_AGENT"
 	EventTransferCompleted  = "TRANSFER_COMPLETED"
-	EventTransferCancelled  = "TRANSFER_CANCELLED"
 	EventTransferFailed     = "TRANSFER_FAILED"
 	EventCloseRequested     = "CLOSE_REQUESTED"
 	EventCloseRejected      = "CLOSE_REJECTED"

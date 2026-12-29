@@ -46,6 +46,17 @@ var (
 		mustOwnerObjID("6a2023742660243a1e9df8aa"): "Alta",
 		mustOwnerObjID("6a2023742660243a1e9df8ab"): "Crítica",
 	}
+
+	ownerDefaultTagIDToName = map[primitive.ObjectID]string{
+		mustOwnerObjID("6a4bb000a9ad10c7c59df8a3"): "Acceso",
+		mustOwnerObjID("6a4bb000a9ad10c7c59df8a4"): "Autenticación",
+		mustOwnerObjID("6a4bb000a9ad10c7c59df8a5"): "Historia clínica",
+		mustOwnerObjID("6a4bb000a9ad10c7c59df8a6"): "Odontología",
+		mustOwnerObjID("6a4bb000a9ad10c7c59df8a7"): "Snomed CT",
+		mustOwnerObjID("6a4bb000a9ad10c7c59df8a8"): "Administración",
+		mustOwnerObjID("6a4cfe0a923044c942ffc27b"): "Facturación",
+		mustOwnerObjID("6a4bb000a9ad10c7c59df8aa"): "Turnos",
+	}
 )
 
 func mustOwnerObjID(hex string) primitive.ObjectID {
@@ -63,8 +74,8 @@ type OwnerRepository interface {
 	GetTicketDetail(ticketID primitive.ObjectID) (*models.OwnerTicketDetail, error)
 	ListTransfers(page, limit int, from, to *time.Time, agentID, ticketID *primitive.ObjectID) (*models.OwnerTransferListResponse, error)
 	GetTransferStats(from, to *time.Time) (*models.OwnerTransferStatsResponse, error)
-	GetAgentsMonitoring(from, to *time.Time) ([]models.OwnerAgentMonitor, error)
-	GetAgentActivity(agentID primitive.ObjectID, from, to *time.Time) (*models.OwnerAgentActivityResponse, error)
+	GetAgentsMonitoring(from, to *time.Time, institutionID *primitive.ObjectID) ([]models.OwnerAgentMonitor, error)
+	GetAgentActivity(agentID primitive.ObjectID, from, to *time.Time, institutionID *primitive.ObjectID) (*models.OwnerAgentActivityResponse, error)
 	ListUsers(page, limit int, role, search string) (*models.OwnerUserListResponse, error)
 	FindUserByID(id primitive.ObjectID) (*models.User, error)
 	FindActiveUserByUsername(username string) (*models.User, error)
@@ -314,7 +325,9 @@ func (r *ownerRepository) GetDashboard(from, to *time.Time) (*models.OwnerDashbo
 
 	ticketsByDay, _ := r.aggregateDailyCounts(ctx, r.ticketsCol, ticketMatch, "created_at")
 	transfersByDay, _ := r.aggregateDailyCounts(ctx, r.eventsCol, transferMatch, "created_at")
-	topInstitutions, _ := r.aggregateTopInstitutions(ctx, ticketMatch, 8)
+	topInstitutions, institutionTypes, _ := r.aggregateInstitutionStats(ctx, ticketMatch, 10)
+	topUsers, _ := r.aggregateTopUsers(ctx, ticketMatch, 10)
+	userResolution, _ := r.computeUserResolutionPerspective(ctx, ticketMatch)
 
 	ticketsByStatus := []models.NamedCount{
 		{Name: "abierto", Count: statusMap["abierto"]},
@@ -324,22 +337,68 @@ func (r *ownerRepository) GetDashboard(from, to *time.Time) (*models.OwnerDashbo
 		{Name: "resuelto", Count: statusMap["resuelto"]},
 	}
 
+	var globalResolutionRate float64
+	if totalTickets > 0 {
+		globalResolutionRate = math.Round((float64(statusMap["resuelto"])/float64(totalTickets))*1000) / 10
+	}
+
+	avgTicketsPerDay := calculateAvgTicketsPerDay(totalTickets, from, to, ticketsByDay, now)
+
 	return &models.OwnerDashboardResponse{
-		TotalTickets:        totalTickets,
-		ResolvedTickets:     statusMap["resuelto"],
-		PendingReplyTickets: pendingReplyTickets,
-		InProgressTickets:   statusMap["en_progreso"] + statusMap["reabierto"],
-		TransferredTickets:  statusMap["transferido"],
-		TotalTransfers:      totalTransfers,
-		TotalAgents:         int64(len(agents)),
-		OnlineAgents:        onlineAgents,
-		TotalUsers:          totalUsers,
-		UnassignedTickets:   unassignedTickets,
-		TicketsByStatus:     ticketsByStatus,
-		TicketsByDay:        ticketsByDay,
-		TransfersByDay:      transfersByDay,
-		TopInstitutions:     topInstitutions,
+		TotalTickets:         totalTickets,
+		ResolvedTickets:      statusMap["resuelto"],
+		PendingReplyTickets:  pendingReplyTickets,
+		InProgressTickets:    statusMap["en_progreso"],
+		TransferredTickets:   statusMap["transferido"],
+		ReopenedTickets:      statusMap["reabierto"],
+		GlobalResolutionRate: globalResolutionRate,
+		AvgTicketsPerDay:     avgTicketsPerDay,
+		TotalTransfers:       totalTransfers,
+		TotalAgents:          int64(len(agents)),
+		OnlineAgents:         onlineAgents,
+		TotalUsers:           totalUsers,
+		UnassignedTickets:    unassignedTickets,
+		TicketsByStatus:      ticketsByStatus,
+		TicketsByDay:         ticketsByDay,
+		TransfersByDay:       transfersByDay,
+		TopInstitutions:      topInstitutions,
+		InstitutionTypes:     institutionTypes,
+		TopUsers:             topUsers,
+		UserResolution:       userResolution,
 	}, nil
+}
+
+func calculateAvgTicketsPerDay(totalTickets int64, from, to *time.Time, ticketsByDay []models.DailyCount, now time.Time) float64 {
+	if totalTickets <= 0 {
+		return 0
+	}
+
+	days := 1.0
+	if from != nil && to != nil {
+		hours := to.Sub(*from).Hours()
+		if hours > 0 {
+			days = math.Max(1, math.Ceil(hours/24.0))
+		}
+	} else if from != nil {
+		hours := now.Sub(*from).Hours()
+		if hours > 0 {
+			days = math.Max(1, math.Ceil(hours/24.0))
+		}
+	} else if len(ticketsByDay) > 0 {
+		if firstDay, err := time.Parse("2006-01-02", ticketsByDay[0].Date); err == nil {
+			todayUTC := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+			diffDays := int(todayUTC.Sub(firstDay).Hours()/24) + 1
+			if diffDays > 0 {
+				days = float64(diffDays)
+			} else {
+				days = float64(len(ticketsByDay))
+			}
+		} else {
+			days = float64(len(ticketsByDay))
+		}
+	}
+
+	return math.Round((float64(totalTickets)/days)*10) / 10
 }
 
 func (r *ownerRepository) aggregateDailyCounts(ctx context.Context, col *mongo.Collection, match bson.M, dateField string) ([]models.DailyCount, error) {
@@ -373,16 +432,35 @@ func (r *ownerRepository) aggregateDailyCounts(ctx context.Context, col *mongo.C
 	return out, nil
 }
 
-func (r *ownerRepository) aggregateTopInstitutions(ctx context.Context, match bson.M, limit int) ([]models.NamedCount, error) {
+func classifyInstitutionType(name string) string {
+	normName := normalizeStatQuestion(name)
+	if normName == "" {
+		return "Otro"
+	}
+	words := strings.Fields(normName)
+	for _, w := range words {
+		if w == "caps" || w == "cap" {
+			return "CAPS"
+		}
+	}
+	if strings.Contains(normName, "centro de atencion primaria") || strings.Contains(normName, "centro de salud") {
+		return "CAPS"
+	}
+	if strings.Contains(normName, "hospital") || strings.HasPrefix(normName, "hosp ") || strings.HasPrefix(normName, "h ") {
+		return "Hospital"
+	}
+	return "Otro"
+}
+
+func (r *ownerRepository) aggregateInstitutionStats(ctx context.Context, match bson.M, limit int) ([]models.NamedCount, []models.NamedCount, error) {
 	pipe := mongo.Pipeline{
 		{{Key: "$match", Value: match}},
 		{{Key: "$group", Value: bson.M{"_id": "$institution", "count": bson.M{"$sum": 1}}}},
 		{{Key: "$sort", Value: bson.M{"count": -1}}},
-		{{Key: "$limit", Value: limit}},
 	}
 	cur, err := r.ticketsCol.Aggregate(ctx, pipe)
 	if err != nil {
-		return []models.NamedCount{}, err
+		return []models.NamedCount{}, []models.NamedCount{}, err
 	}
 	defer cur.Close(ctx)
 
@@ -391,23 +469,277 @@ func (r *ownerRepository) aggregateTopInstitutions(ctx context.Context, match bs
 		Count  int64              `bson:"count"`
 	}
 	if err := cur.All(ctx, &rows); err != nil {
-		return []models.NamedCount{}, err
+		return []models.NamedCount{}, []models.NamedCount{}, err
 	}
 	instIDs := make([]primitive.ObjectID, 0, len(rows))
 	for _, row := range rows {
-		instIDs = append(instIDs, row.InstID)
+		if !row.InstID.IsZero() {
+			instIDs = append(instIDs, row.InstID)
+		}
 	}
 	instMap := r.fetchInstitutionMap(ctx, instIDs)
 
-	out := make([]models.NamedCount, 0, len(rows))
+	typeCounts := map[string]int64{
+		"CAPS":     0,
+		"Hospital": 0,
+		"Otro":     0,
+	}
+
+	topOut := make([]models.NamedCount, 0, limit)
 	for _, row := range rows {
 		name := instMap[row.InstID]
 		if name == "" {
 			name = "Sin institución"
 		}
-		out = append(out, models.NamedCount{Name: name, Count: row.Count})
+		instType := classifyInstitutionType(name)
+		typeCounts[instType] += row.Count
+
+		if len(topOut) < limit {
+			topOut = append(topOut, models.NamedCount{
+				Name:  name,
+				Count: row.Count,
+				Type:  instType,
+			})
+		}
+	}
+
+	typesOut := []models.NamedCount{
+		{Name: "CAPS", Count: typeCounts["CAPS"], Type: "CAPS"},
+		{Name: "Hospital", Count: typeCounts["Hospital"], Type: "Hospital"},
+		{Name: "Otro", Count: typeCounts["Otro"], Type: "Otro"},
+	}
+	return topOut, typesOut, nil
+}
+
+func (r *ownerRepository) aggregateTopUsers(ctx context.Context, match bson.M, limit int) ([]models.OwnerTopUserStat, error) {
+	pipe := mongo.Pipeline{
+		{{Key: "$match", Value: match}},
+		{{Key: "$group", Value: bson.M{
+			"_id":          "$created_by",
+			"count":        bson.M{"$sum": 1},
+			"institutions": bson.M{"$push": "$institution"},
+		}}},
+		{{Key: "$sort", Value: bson.M{"count": -1}}},
+		{{Key: "$limit", Value: limit}},
+	}
+	cur, err := r.ticketsCol.Aggregate(ctx, pipe)
+	if err != nil {
+		return []models.OwnerTopUserStat{}, err
+	}
+	defer cur.Close(ctx)
+
+	var rows []struct {
+		UserID       primitive.ObjectID   `bson:"_id"`
+		Count        int64                `bson:"count"`
+		Institutions []primitive.ObjectID `bson:"institutions"`
+	}
+	if err := cur.All(ctx, &rows); err != nil {
+		return []models.OwnerTopUserStat{}, err
+	}
+
+	userIDs := make([]primitive.ObjectID, 0, len(rows))
+	instIDSet := make(map[primitive.ObjectID]struct{})
+	primaryInstByUser := make(map[primitive.ObjectID]primitive.ObjectID, len(rows))
+
+	for _, row := range rows {
+		if !row.UserID.IsZero() {
+			userIDs = append(userIDs, row.UserID)
+		}
+		// Elegir el establecimiento más frecuente de los tickets de este usuario
+		freq := make(map[primitive.ObjectID]int)
+		var bestID primitive.ObjectID
+		bestCnt := 0
+		for _, iid := range row.Institutions {
+			if iid.IsZero() {
+				continue
+			}
+			freq[iid]++
+			if freq[iid] > bestCnt {
+				bestCnt = freq[iid]
+				bestID = iid
+			}
+		}
+		if !bestID.IsZero() {
+			primaryInstByUser[row.UserID] = bestID
+			instIDSet[bestID] = struct{}{}
+		}
+	}
+
+	userMap := r.fetchUserMap(ctx, userIDs)
+	instMap := r.fetchInstitutionMap(ctx, setToSlice(instIDSet))
+
+	out := make([]models.OwnerTopUserStat, 0, len(rows))
+	for _, row := range rows {
+		u := userMap[row.UserID]
+		fallback := "Usuario desconocido"
+		if !row.UserID.IsZero() {
+			fallback = row.UserID.Hex()
+		}
+		instName := "Sin establecimiento"
+		if iid, ok := primaryInstByUser[row.UserID]; ok {
+			if resolved := instMap[iid]; resolved != "" {
+				instName = resolved
+			}
+		}
+		out = append(out, models.OwnerTopUserStat{
+			ID:          row.UserID.Hex(),
+			Name:        formatOwnerUserName(u, fallback),
+			Username:    safeUsername(u),
+			Institution: instName,
+			Count:       row.Count,
+		})
 	}
 	return out, nil
+}
+
+func (r *ownerRepository) computeUserResolutionPerspective(ctx context.Context, ticketMatch bson.M) (models.UserResolutionPerspective, error) {
+	proj := options.Find().SetProjection(bson.M{
+		"_id":         1,
+		"state_id":    1,
+		"reopened_at": 1,
+	})
+	cur, err := r.ticketsCol.Find(ctx, ticketMatch, proj)
+	if err != nil {
+		return models.UserResolutionPerspective{}, err
+	}
+	defer cur.Close(ctx)
+
+	var tickets []models.DBTicket
+	if err := cur.All(ctx, &tickets); err != nil {
+		return models.UserResolutionPerspective{}, err
+	}
+	if len(tickets) == 0 {
+		return models.UserResolutionPerspective{}, nil
+	}
+
+	allIDs := make([]primitive.ObjectID, 0, len(tickets))
+	resolvedIDs := make([]primitive.ObjectID, 0, len(tickets))
+	for _, t := range tickets {
+		allIDs = append(allIDs, t.ID)
+		if t.StateID == ownerStateResolvedID || t.StateID == ownerStateClosedID {
+			resolvedIDs = append(resolvedIDs, t.ID)
+		}
+	}
+
+	// Eventos de reapertura históricos para los tickets del período
+	reopenedEventSet := make(map[primitive.ObjectID]struct{})
+	if evCur, evErr := r.eventsCol.Find(
+		ctx,
+		bson.M{
+			"ticket_id":  bson.M{"$in": allIDs},
+			"event_type": models.EventTicketReopened,
+		},
+		options.Find().SetProjection(bson.M{"ticket_id": 1}),
+	); evErr == nil {
+		var evDocs []struct {
+			TicketID primitive.ObjectID `bson:"ticket_id"`
+		}
+		if err := evCur.All(ctx, &evDocs); err == nil {
+			for _, d := range evDocs {
+				reopenedEventSet[d.TicketID] = struct{}{}
+			}
+		}
+		evCur.Close(ctx)
+	}
+
+	// Mensajes reales de los tickets resueltos en el período
+	var resolvedMsgs []models.DBMessage
+	if len(resolvedIDs) > 0 {
+		if mCur, mErr := r.messagesCol.Find(
+			ctx,
+			bson.M{
+				"ticket_id":         bson.M{"$in": resolvedIDs},
+				"is_auto_generated": bson.M{"$ne": true},
+				"role":              bson.M{"$not": bson.M{"$regex": "^system$", "$options": "i"}},
+			},
+			options.Find().SetProjection(bson.M{"ticket_id": 1, "role": 1}),
+		); mErr == nil {
+			_ = mCur.All(ctx, &resolvedMsgs)
+			mCur.Close(ctx)
+		}
+	}
+
+	return calculateUserResolutionPerspective(tickets, resolvedMsgs, reopenedEventSet), nil
+}
+
+func calculateUserResolutionPerspective(
+	tickets []models.DBTicket,
+	resolvedMessages []models.DBMessage,
+	reopenedEventSet map[primitive.ObjectID]struct{},
+) models.UserResolutionPerspective {
+	totalTickets := int64(len(tickets))
+	if totalTickets == 0 {
+		return models.UserResolutionPerspective{}
+	}
+
+	agentMsgCount := make(map[primitive.ObjectID]int)
+	userMsgCount := make(map[primitive.ObjectID]int)
+	totalMsgCount := make(map[primitive.ObjectID]int)
+
+	for _, m := range resolvedMessages {
+		if m.IsAutoGenerated {
+			continue
+		}
+		role := strings.ToLower(strings.TrimSpace(m.Role))
+		if role == "system" {
+			continue
+		}
+		totalMsgCount[m.TicketID]++
+		if role == "user" {
+			userMsgCount[m.TicketID]++
+		} else {
+			agentMsgCount[m.TicketID]++
+		}
+	}
+
+	var totalResolved int64
+	var firstRespResolved int64
+	var requiredReopen int64
+	var closedWithoutUserReply int64
+	var sumMsgsResolved int64
+
+	for _, t := range tickets {
+		_, hadReopenEvent := reopenedEventSet[t.ID]
+		wasReopened := t.ReopenedAt != nil || t.StateID == ownerStateReopenedID || hadReopenEvent
+		if wasReopened {
+			requiredReopen++
+		}
+
+		isResolved := t.StateID == ownerStateResolvedID || t.StateID == ownerStateClosedID
+		if isResolved {
+			totalResolved++
+			sumMsgsResolved += int64(totalMsgCount[t.ID])
+
+			if !wasReopened && agentMsgCount[t.ID] == 1 {
+				firstRespResolved++
+			}
+			if userMsgCount[t.ID] == 0 {
+				closedWithoutUserReply++
+			}
+		}
+	}
+
+	pct := func(num, den int64) int {
+		if den <= 0 {
+			return 0
+		}
+		return int(math.Round((float64(num) / float64(den)) * 100))
+	}
+
+	avgMsgs := 0.0
+	if totalResolved > 0 {
+		avgMsgs = math.Round((float64(sumMsgsResolved)/float64(totalResolved))*10) / 10
+	}
+
+	return models.UserResolutionPerspective{
+		FirstResponseResolved:     firstRespResolved,
+		FirstResponseResolvedPct:  pct(firstRespResolved, totalResolved),
+		RequiredReopen:            requiredReopen,
+		RequiredReopenPct:         pct(requiredReopen, totalTickets),
+		ClosedWithoutUserReply:    closedWithoutUserReply,
+		ClosedWithoutUserReplyPct: pct(closedWithoutUserReply, totalResolved),
+		AvgMessagesToResolution:   avgMsgs,
+	}
 }
 
 func (r *ownerRepository) ListTickets(filter models.OwnerTicketFilter) (*models.OwnerTicketListResponse, error) {
@@ -423,6 +755,7 @@ func (r *ownerRepository) ListTickets(filter models.OwnerTicketFilter) (*models.
 
 	mongoFilter := bson.M{}
 	andClauses := []bson.M{}
+	nonDateClauses := []bson.M{}
 
 	if dateFilter := buildDateRangeMatch("created_at", filter.From, filter.To); dateFilter != nil {
 		andClauses = append(andClauses, dateFilter)
@@ -430,24 +763,66 @@ func (r *ownerRepository) ListTickets(filter models.OwnerTicketFilter) (*models.
 
 	switch strings.ToLower(strings.TrimSpace(filter.Status)) {
 	case "abierto":
-		andClauses = append(andClauses, bson.M{"state_id": ownerStateOpenID})
+		clause := bson.M{"state_id": ownerStateOpenID}
+		andClauses = append(andClauses, clause)
+		nonDateClauses = append(nonDateClauses, clause)
 	case "en_progreso":
-		andClauses = append(andClauses, bson.M{"state_id": ownerStateInProgressID})
+		clause := bson.M{"state_id": ownerStateInProgressID}
+		andClauses = append(andClauses, clause)
+		nonDateClauses = append(nonDateClauses, clause)
 	case "transferido":
-		andClauses = append(andClauses, bson.M{"state_id": ownerStateTransferredID})
+		clause := bson.M{"state_id": ownerStateTransferredID}
+		andClauses = append(andClauses, clause)
+		nonDateClauses = append(nonDateClauses, clause)
 	case "reabierto":
-		andClauses = append(andClauses, bson.M{"state_id": ownerStateReopenedID})
+		clause := bson.M{"state_id": ownerStateReopenedID}
+		andClauses = append(andClauses, clause)
+		nonDateClauses = append(nonDateClauses, clause)
 	case "resuelto":
-		andClauses = append(andClauses, bson.M{"state_id": bson.M{"$in": []primitive.ObjectID{ownerStateResolvedID, ownerStateClosedID}}})
+		clause := bson.M{"state_id": bson.M{"$in": []primitive.ObjectID{ownerStateResolvedID, ownerStateClosedID}}}
+		andClauses = append(andClauses, clause)
+		nonDateClauses = append(nonDateClauses, clause)
+	}
+
+	if tagFilter := strings.TrimSpace(filter.Tag); tagFilter != "" {
+		if tagFilter == "__none__" || strings.EqualFold(tagFilter, "sin etiqueta") {
+			clause := bson.M{
+				"$or": []bson.M{
+					{"tags": bson.M{"$exists": false}},
+					{"tags": nil},
+					{"tags": bson.M{"$size": 0}},
+				},
+			}
+			andClauses = append(andClauses, clause)
+			nonDateClauses = append(nonDateClauses, clause)
+		} else {
+			tagCatalog := r.fetchAllResolvedTags(ctx)
+			matchedValues := matchTagFilterValues(tagCatalog, tagFilter)
+			if len(matchedValues) == 0 {
+				return &models.OwnerTicketListResponse{
+					Items:         []models.OwnerTicketSummary{},
+					Total:         0,
+					Page:          filter.Page,
+					Limit:         filter.Limit,
+					TotalPages:    1,
+					DailyByStatus: []models.DailyStatusCount{},
+				}, nil
+			}
+			clause := bson.M{"tags": bson.M{"$in": matchedValues}}
+			andClauses = append(andClauses, clause)
+			nonDateClauses = append(nonDateClauses, clause)
+		}
 	}
 
 	if filter.Unassigned {
-		andClauses = append(andClauses, bson.M{
+		clause := bson.M{
 			"$or": []bson.M{
 				{"assigned_to": bson.M{"$exists": false}},
 				{"assigned_to": nil},
 			},
-		})
+		}
+		andClauses = append(andClauses, clause)
+		nonDateClauses = append(nonDateClauses, clause)
 	}
 
 	answeredSet, err := r.getAnsweredTicketIDSet(ctx)
@@ -460,10 +835,12 @@ func (r *ownerRepository) ListTickets(filter models.OwnerTicketFilter) (*models.
 		for id := range answeredSet {
 			answeredIDs = append(answeredIDs, id)
 		}
-		andClauses = append(andClauses, bson.M{
+		clause := bson.M{
 			"_id":      bson.M{"$nin": answeredIDs},
 			"state_id": bson.M{"$nin": []primitive.ObjectID{ownerStateResolvedID, ownerStateClosedID}},
-		})
+		}
+		andClauses = append(andClauses, clause)
+		nonDateClauses = append(nonDateClauses, clause)
 	}
 
 	if q := strings.TrimSpace(filter.Search); q != "" {
@@ -493,11 +870,24 @@ func (r *ownerRepository) ListTickets(filter models.OwnerTicketFilter) (*models.
 			orSearch = append(orSearch, bson.M{"institution": bson.M{"$in": matchedInstIDs}})
 		}
 
-		andClauses = append(andClauses, bson.M{"$or": orSearch})
+		// Buscar etiquetas coincidentes (por nombre resuelto o ID)
+		tagCatalog := r.fetchAllResolvedTags(ctx)
+		if matchedTagValues := searchTagValuesByQuery(tagCatalog, q); len(matchedTagValues) > 0 {
+			orSearch = append(orSearch, bson.M{"tags": bson.M{"$in": matchedTagValues}})
+		}
+
+		clause := bson.M{"$or": orSearch}
+		andClauses = append(andClauses, clause)
+		nonDateClauses = append(nonDateClauses, clause)
 	}
 
 	if len(andClauses) > 0 {
 		mongoFilter["$and"] = andClauses
+	}
+
+	nonDateTicketFilter := bson.M{}
+	if len(nonDateClauses) > 0 {
+		nonDateTicketFilter["$and"] = nonDateClauses
 	}
 
 	total, err := r.ticketsCol.CountDocuments(ctx, mongoFilter)
@@ -523,18 +913,289 @@ func (r *ownerRepository) ListTickets(filter models.OwnerTicketFilter) (*models.
 	}
 
 	summaries := r.buildTicketSummaries(ctx, dbTickets, answeredSet)
+	dailyByStatus, _ := r.aggregateDailyMovementCounts(ctx, nonDateTicketFilter, filter)
 	totalPages := int(math.Ceil(float64(total) / float64(filter.Limit)))
 	if totalPages == 0 {
 		totalPages = 1
 	}
 
 	return &models.OwnerTicketListResponse{
-		Items:      summaries,
-		Total:      total,
-		Page:       filter.Page,
-		Limit:      filter.Limit,
-		TotalPages: totalPages,
+		Items:         summaries,
+		Total:         total,
+		Page:          filter.Page,
+		Limit:         filter.Limit,
+		TotalPages:    totalPages,
+		DailyByStatus: dailyByStatus,
 	}, nil
+}
+
+const maxChartDays = 30
+
+// aggregateDailyMovementCounts cuenta cada movimiento real de estado en el día exacto en que ocurrió,
+// leyendo el historial inmutable de TicketEvents (con respaldo en fechas de Tickets para registros previos a TicketEvents).
+func (r *ownerRepository) aggregateDailyMovementCounts(
+	ctx context.Context,
+	nonDateTicketFilter bson.M,
+	filter models.OwnerTicketFilter,
+) ([]models.DailyStatusCount, error) {
+	artLoc := time.FixedZone("ART", -3*3600)
+
+	var windowFrom, windowTo *time.Time
+	if filter.From == nil && filter.To == nil {
+		nowART := time.Now().In(artLoc)
+		cutoffLocal := time.Date(nowART.Year(), nowART.Month(), nowART.Day(), 0, 0, 0, 0, artLoc).AddDate(0, 0, -(maxChartDays - 1))
+		fromUTC := cutoffLocal.UTC()
+		windowFrom = &fromUTC
+	} else {
+		windowFrom = filter.From
+		windowTo = filter.To
+	}
+
+	// 1. Obtener tickets dentro del alcance de los filtros (no temporales) con fechas mínimas para respaldo histórico
+	proj := options.Find().SetProjection(bson.M{
+		"_id":                  1,
+		"state_id":             1,
+		"created_at":           1,
+		"updated_at":           1,
+		"first_agent_reply_at": 1,
+		"reopened_at":          1,
+		"resolved_at":          1,
+		"closed_at":            1,
+	})
+	tCur, err := r.ticketsCol.Find(ctx, nonDateTicketFilter, proj)
+	if err != nil {
+		return []models.DailyStatusCount{}, err
+	}
+	defer tCur.Close(ctx)
+
+	var scopedTickets []models.DBTicket
+	if err := tCur.All(ctx, &scopedTickets); err != nil {
+		return []models.DailyStatusCount{}, err
+	}
+	if len(scopedTickets) == 0 {
+		return []models.DailyStatusCount{}, nil
+	}
+
+	ticketIDs := make([]primitive.ObjectID, 0, len(scopedTickets))
+	for _, t := range scopedTickets {
+		ticketIDs = append(ticketIDs, t.ID)
+	}
+
+	// 2. Consultar eventos de transición en TicketEvents para esos tickets
+	evFilter := bson.M{
+		"ticket_id": bson.M{"$in": ticketIDs},
+		"event_type": bson.M{"$in": []string{
+			models.EventTicketCreated,
+			models.EventTicketAssigned,
+			models.EventTicketUpdated,
+			models.EventTransferCompleted,
+			models.EventTicketReopened,
+			models.EventTicketResolved,
+		}},
+	}
+	evCur, err := r.eventsCol.Find(ctx, evFilter)
+	if err != nil {
+		return []models.DailyStatusCount{}, err
+	}
+	defer evCur.Close(ctx)
+
+	var events []models.TicketEvent
+	if err := evCur.All(ctx, &events); err != nil {
+		return []models.DailyStatusCount{}, err
+	}
+
+	statusFilter := strings.ToLower(strings.TrimSpace(filter.Status))
+	out := buildDailyMovementCounts(scopedTickets, events, windowFrom, windowTo, statusFilter, artLoc)
+	return capDailyStatusCounts(out, maxChartDays), nil
+}
+
+func classifyEventMovement(ev models.TicketEvent) string {
+	toState := strings.ToLower(strings.TrimSpace(ev.ToState))
+	fromState := strings.ToLower(strings.TrimSpace(ev.FromState))
+
+	switch ev.EventType {
+	case models.EventTicketCreated:
+		return "abierto"
+	case models.EventTransferCompleted:
+		return "transferido"
+	case models.EventTicketReopened:
+		return "reabierto"
+	case models.EventTicketResolved:
+		return "resuelto"
+	case models.EventTicketAssigned:
+		if toState == "en_progreso" && fromState != "en_progreso" {
+			return "en_progreso"
+		}
+	case models.EventTicketUpdated:
+		if toState != "" && toState != fromState {
+			switch toState {
+			case "abierto", "en_progreso", "transferido", "reabierto", "resuelto":
+				return toState
+			case "cerrado":
+				if fromState != "resuelto" {
+					return "resuelto"
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func statusOrderRank(status string) int {
+	switch status {
+	case "abierto":
+		return 1
+	case "en_progreso":
+		return 2
+	case "transferido":
+		return 3
+	case "reabierto":
+		return 4
+	case "resuelto":
+		return 5
+	default:
+		return 0
+	}
+}
+
+func buildDailyMovementCounts(
+	tickets []models.DBTicket,
+	events []models.TicketEvent,
+	fromUTC, toUTC *time.Time,
+	statusFilter string,
+	loc *time.Location,
+) []models.DailyStatusCount {
+	if loc == nil {
+		loc = time.FixedZone("ART", -3*3600)
+	}
+
+	inWindow := func(ts time.Time) bool {
+		if ts.IsZero() {
+			return false
+		}
+		if fromUTC != nil && ts.Before(*fromUTC) {
+			return false
+		}
+		if toUTC != nil && ts.After(*toUTC) {
+			return false
+		}
+		return true
+	}
+
+	type dayTicketKey struct {
+		date     string
+		ticketID primitive.ObjectID
+	}
+	type dayTicketState struct {
+		ts     time.Time
+		status string
+	}
+
+	// Para cada (día, ticket) conservamos únicamente el último estado alcanzado ese día
+	latestPerDayTicket := make(map[dayTicketKey]dayTicketState)
+
+	recordCandidate := func(ticketID primitive.ObjectID, ts time.Time, status string) {
+		if status == "" || !inWindow(ts) {
+			return
+		}
+		dateKey := ts.In(loc).Format("2006-01-02")
+		key := dayTicketKey{date: dateKey, ticketID: ticketID}
+		curr, exists := latestPerDayTicket[key]
+		if !exists || ts.After(curr.ts) || (ts.Equal(curr.ts) && statusOrderRank(status) > statusOrderRank(curr.status)) {
+			latestPerDayTicket[key] = dayTicketState{ts: ts, status: status}
+		}
+	}
+
+	// Rastrear qué tipos de movimiento ya están cubiertos por TicketEvents por ticket
+	type ticketEventKey struct {
+		ticketID primitive.ObjectID
+		status   string
+	}
+	seenTicketStatus := make(map[ticketEventKey]struct{}, len(events))
+
+	for _, ev := range events {
+		st := classifyEventMovement(ev)
+		if st == "" {
+			continue
+		}
+		seenTicketStatus[ticketEventKey{ticketID: ev.TicketID, status: st}] = struct{}{}
+		recordCandidate(ev.TicketID, ev.CreatedAt, st)
+	}
+
+	// Respaldo para tickets históricos creados/movidos antes de que existiera TicketEvents
+	hasEvent := func(tid primitive.ObjectID, st string) bool {
+		_, ok := seenTicketStatus[ticketEventKey{ticketID: tid, status: st}]
+		return ok
+	}
+
+	for _, t := range tickets {
+		if !hasEvent(t.ID, "abierto") {
+			recordCandidate(t.ID, t.CreatedAt, "abierto")
+		}
+		if !hasEvent(t.ID, "en_progreso") {
+			if t.FirstAgentReplyAt != nil {
+				recordCandidate(t.ID, *t.FirstAgentReplyAt, "en_progreso")
+			} else if t.StateID == ownerStateInProgressID {
+				recordCandidate(t.ID, t.UpdatedAt, "en_progreso")
+			}
+		}
+		if !hasEvent(t.ID, "transferido") && t.StateID == ownerStateTransferredID {
+			recordCandidate(t.ID, t.UpdatedAt, "transferido")
+		}
+		if !hasEvent(t.ID, "reabierto") && t.ReopenedAt != nil {
+			recordCandidate(t.ID, *t.ReopenedAt, "reabierto")
+		}
+		if !hasEvent(t.ID, "resuelto") {
+			if t.ResolvedAt != nil {
+				recordCandidate(t.ID, *t.ResolvedAt, "resuelto")
+			} else if t.ClosedAt != nil {
+				recordCandidate(t.ID, *t.ClosedAt, "resuelto")
+			} else if t.StateID == ownerStateResolvedID || t.StateID == ownerStateClosedID {
+				recordCandidate(t.ID, t.UpdatedAt, "resuelto")
+			}
+		}
+	}
+
+	byDate := make(map[string]*models.DailyStatusCount)
+	dates := make([]string, 0)
+
+	for key, st := range latestPerDayTicket {
+		if statusFilter != "" && st.status != statusFilter {
+			continue
+		}
+		entry, exists := byDate[key.date]
+		if !exists {
+			entry = &models.DailyStatusCount{Date: key.date}
+			byDate[key.date] = entry
+			dates = append(dates, key.date)
+		}
+		switch st.status {
+		case "resuelto":
+			entry.Resuelto++
+		case "transferido":
+			entry.Transferido++
+		case "reabierto":
+			entry.Reabierto++
+		case "en_progreso":
+			entry.EnProgreso++
+		case "abierto":
+			entry.Abierto++
+		}
+	}
+
+	sort.Strings(dates)
+	out := make([]models.DailyStatusCount, 0, len(dates))
+	for _, d := range dates {
+		out = append(out, *byDate[d])
+	}
+	return out
+}
+
+func capDailyStatusCounts(items []models.DailyStatusCount, maxDays int) []models.DailyStatusCount {
+	if maxDays <= 0 || len(items) <= maxDays {
+		return items
+	}
+	return items[len(items)-maxDays:]
 }
 
 func (r *ownerRepository) buildTicketSummaries(
@@ -627,6 +1288,8 @@ func (r *ownerRepository) buildTicketSummaries(
 
 	userMap := r.fetchUserMap(ctx, setToSlice(userIDSet))
 	instMap := r.fetchInstitutionMap(ctx, setToSlice(instIDSet))
+	tagCatalog := r.fetchAllResolvedTags(ctx)
+	rawTagsByTicket := r.fetchRawTicketTagsMap(ctx, ticketIDs)
 
 	out := make([]models.OwnerTicketSummary, 0, len(dbTickets))
 	for _, t := range dbTickets {
@@ -672,12 +1335,15 @@ func (r *ownerRepository) buildTicketSummaries(
 			prio = "Media"
 		}
 
+		tagNames := resolveTicketTagNames(t.Tags, rawTagsByTicket[t.ID], tagCatalog)
+
 		out = append(out, models.OwnerTicketSummary{
 			ID:                  t.ID.Hex(),
 			Title:               t.Title,
 			Institution:         instMap[t.Institution],
 			Priority:            prio,
 			Status:              status,
+			Tags:                tagNames,
 			CreatorID:           t.CreatedBy.Hex(),
 			CreatorName:         formatOwnerUserName(creator, t.CreatedBy.Hex()),
 			CreatorUsername:     safeUsername(creator),
@@ -686,6 +1352,7 @@ func (r *ownerRepository) buildTicketSummaries(
 			AssignedAgent:       assignedRef,
 			ResolvedByAgent:     resolvedRef,
 			ResolvedAt:          t.ResolvedAt,
+			ReopenedAt:          t.ReopenedAt,
 			ResolutionSeconds:   resSeconds,
 			TransferCount:       tCount,
 			HasAgentResponse:    hasResp,
@@ -720,8 +1387,12 @@ func (r *ownerRepository) GetTicketDetail(ticketID primitive.ObjectID) (*models.
 		return nil, err
 	}
 
-	// Eventos históricos ordenados cronológicamente
-	evCur, err := r.eventsCol.Find(ctx, bson.M{"ticket_id": ticketID}, options.Find().SetSort(bson.D{{Key: "created_at", Value: 1}}))
+	// Eventos históricos ordenados cronológicamente (excluyendo eventos cancelados heredados)
+	evCur, err := r.eventsCol.Find(
+		ctx,
+		bson.M{"ticket_id": ticketID, "event_type": bson.M{"$ne": "TRANSFER_CANCELLED"}},
+		options.Find().SetSort(bson.D{{Key: "created_at", Value: 1}}),
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -751,14 +1422,6 @@ func (r *ownerRepository) GetTicketDetail(ticketID primitive.ObjectID) (*models.
 		}
 	}
 	userMap := r.fetchUserMap(ctx, setToSlice(userIDSet))
-
-	tagMap := r.fetchTagMap(ctx, dbT.Tags)
-	tagNames := make([]string, 0, len(dbT.Tags))
-	for _, tid := range dbT.Tags {
-		if name := tagMap[tid]; name != "" {
-			tagNames = append(tagNames, name)
-		}
-	}
 
 	apiMsgs := make([]models.OwnerTicketMessage, 0, len(dbMsgs))
 	for _, m := range dbMsgs {
@@ -834,7 +1497,6 @@ func (r *ownerRepository) GetTicketDetail(ticketID primitive.ObjectID) (*models.
 	return &models.OwnerTicketDetail{
 		OwnerTicketSummary: summary,
 		Description:        dbT.Body,
-		Tags:               tagNames,
 		Attachments:        attachments,
 		TransferReason:     dbT.TransferReason,
 		Messages:           apiMsgs,
@@ -920,27 +1582,37 @@ func (r *ownerRepository) ListTransfers(page, limit int, from, to *time.Time, ag
 	}
 	userMap := r.fetchUserMap(ctx, setToSlice(userIDSet))
 
-	// Total histórico de transferencias de cada ticket en esta página
-	countPipe := mongo.Pipeline{
-		{{Key: "$match", Value: bson.M{
+	// Total histórico de transferencias y participantes por cada ticket en esta página
+	tCountMap := make(map[primitive.ObjectID]int)
+	tParticipantsMap := make(map[primitive.ObjectID]map[primitive.ObjectID]struct{})
+	if len(ticketIDSet) > 0 {
+		if allTrCur, err := r.eventsCol.Find(ctx, bson.M{
 			"event_type": models.EventTransferCompleted,
 			"ticket_id":  bson.M{"$in": setToSlice(ticketIDSet)},
-		}}},
-		{{Key: "$group", Value: bson.M{"_id": "$ticket_id", "count": bson.M{"$sum": 1}}}},
-	}
-	tCountMap := make(map[primitive.ObjectID]int)
-	if cCur, err := r.eventsCol.Aggregate(ctx, countPipe); err == nil {
-		var rows []struct {
-			TicketID primitive.ObjectID `bson:"_id"`
-			Count    int                `bson:"count"`
-		}
-		if err := cCur.All(ctx, &rows); err == nil {
-			for _, row := range rows {
-				tCountMap[row.TicketID] = row.Count
+		}); err == nil {
+			var allTrEvents []models.TicketEvent
+			if err := allTrCur.All(ctx, &allTrEvents); err == nil {
+				for _, trEv := range allTrEvents {
+					tCountMap[trEv.TicketID]++
+					if tParticipantsMap[trEv.TicketID] == nil {
+						tParticipantsMap[trEv.TicketID] = make(map[primitive.ObjectID]struct{})
+					}
+					fromID := trEv.ActorID
+					if trEv.FromAgentID != nil {
+						fromID = *trEv.FromAgentID
+					}
+					tParticipantsMap[trEv.TicketID][fromID] = struct{}{}
+					userIDSet[fromID] = struct{}{}
+					if trEv.ToAgentID != nil {
+						tParticipantsMap[trEv.TicketID][*trEv.ToAgentID] = struct{}{}
+						userIDSet[*trEv.ToAgentID] = struct{}{}
+					}
+				}
 			}
+			allTrCur.Close(ctx)
 		}
-		cCur.Close(ctx)
 	}
+	userMap = r.fetchUserMap(ctx, setToSlice(userIDSet))
 
 	items := make([]models.OwnerTransferRecord, 0, len(events))
 	for _, ev := range events {
@@ -969,6 +1641,14 @@ func (r *ownerRepository) ListTransfers(page, limit int, from, to *time.Time, ag
 			toRef = makeAgentRef(*ev.ToAgentID, userMap[*ev.ToAgentID])
 		}
 
+		parts := make([]models.OwnerAgentRef, 0, len(tParticipantsMap[ev.TicketID]))
+		for aid := range tParticipantsMap[ev.TicketID] {
+			parts = append(parts, *makeAgentRef(aid, userMap[aid]))
+		}
+		sort.Slice(parts, func(i, j int) bool {
+			return parts[i].Name < parts[j].Name
+		})
+
 		items = append(items, models.OwnerTransferRecord{
 			ID:                  ev.ID.Hex(),
 			TicketID:            ev.TicketID.Hex(),
@@ -979,6 +1659,7 @@ func (r *ownerRepository) ListTransfers(page, limit int, from, to *time.Time, ag
 			ToAgent:             toRef,
 			CurrentAssigned:     currentAssigned,
 			ResolvedBy:          resolvedBy,
+			ParticipatingAgents: parts,
 			Reason:              ev.Reason,
 			CreatedAt:           ev.CreatedAt,
 		})
@@ -1019,7 +1700,6 @@ func (r *ownerRepository) GetTransferStats(from, to *time.Time) (*models.OwnerTr
 	match := mergeDateFilter(bson.M{
 		"event_type": bson.M{"$in": []string{
 			models.EventTransferCompleted,
-			models.EventTransferCancelled,
 			models.EventTransferFailed,
 		}},
 	}, "created_at", from, to)
@@ -1044,7 +1724,7 @@ func (r *ownerRepository) GetTransferStats(from, to *time.Time) (*models.OwnerTr
 	ticketParticipants := make(map[primitive.ObjectID]map[primitive.ObjectID]struct{})
 	dayCounts := make(map[string]int64)
 
-	var totalEffective, totalCancelled, totalFailed int64
+	var totalEffective, totalFailed int64
 
 	ensureAgentStat := func(id primitive.ObjectID) *models.AgentTransferStat {
 		userIDSet[id] = struct{}{}
@@ -1082,12 +1762,6 @@ func (r *ownerRepository) GetTransferStats(from, to *time.Time) (*models.OwnerTr
 			}
 			ticketTransferCounts[ev.TicketID]++
 			dayCounts[ev.CreatedAt.UTC().Format("2006-01-02")]++
-
-		case models.EventTransferCancelled:
-			totalCancelled++
-			st := ensureAgentStat(fromID)
-			st.CancelledAttempts++
-			st.ButtonUsesTotal++
 
 		case models.EventTransferFailed:
 			totalFailed++
@@ -1201,7 +1875,6 @@ func (r *ownerRepository) GetTransferStats(from, to *time.Time) (*models.OwnerTr
 
 	return &models.OwnerTransferStatsResponse{
 		TotalEffectiveTransfers: totalEffective,
-		TotalCancelledAttempts:  totalCancelled,
 		TotalFailedAttempts:     totalFailed,
 		MostUsingAgents:         mostUsing,
 		LeastUsingAgents:        leastUsing,
@@ -1212,7 +1885,182 @@ func (r *ownerRepository) GetTransferStats(from, to *time.Time) (*models.OwnerTr
 	}, nil
 }
 
-func (r *ownerRepository) GetAgentsMonitoring(from, to *time.Time) ([]models.OwnerAgentMonitor, error) {
+func computeTransferRate(transferredOut, attended int64) float64 {
+	if attended <= 0 || transferredOut <= 0 {
+		return 0
+	}
+	pct := math.Round((float64(transferredOut)/float64(attended))*1000) / 10
+	if pct > 100 {
+		return 100
+	}
+	return pct
+}
+
+func buildAgentTimeDistribution(timestamps []time.Time, loc *time.Location) ([]models.HourlyActivityBucket, []models.TimeSlotActivityStat) {
+	if loc == nil {
+		loc = time.FixedZone("ART", -3*3600)
+	}
+	hourlyCounts := make([]int64, 24)
+	slotCounts := [4]int64{}
+
+	for _, ts := range timestamps {
+		if ts.IsZero() {
+			continue
+		}
+		h := ts.In(loc).Hour()
+		if h < 0 || h > 23 {
+			continue
+		}
+		hourlyCounts[h]++
+		switch {
+		case h < 6:
+			slotCounts[0]++
+		case h < 12:
+			slotCounts[1]++
+		case h < 18:
+			slotCounts[2]++
+		default:
+			slotCounts[3]++
+		}
+	}
+
+	hourly := make([]models.HourlyActivityBucket, 24)
+	var total int64
+	for h := 0; h < 24; h++ {
+		hourly[h] = models.HourlyActivityBucket{
+			Hour:  h,
+			Label: fmt.Sprintf("%02d:00", h),
+			Count: hourlyCounts[h],
+		}
+		total += hourlyCounts[h]
+	}
+
+	slotNames := [4]string{
+		"Madrugada (00-06)",
+		"Mañana (06-12)",
+		"Tarde (12-18)",
+		"Noche (18-24)",
+	}
+	slots := make([]models.TimeSlotActivityStat, 4)
+	for i := 0; i < 4; i++ {
+		var pct float64
+		if total > 0 {
+			pct = math.Round((float64(slotCounts[i])/float64(total))*1000) / 10
+		}
+		slots[i] = models.TimeSlotActivityStat{
+			Slot:       slotNames[i],
+			Count:      slotCounts[i],
+			Percentage: pct,
+		}
+	}
+	return hourly, slots
+}
+
+func buildAgentInactivityPeriods(
+	timestamps []time.Time,
+	lastActivity *time.Time,
+	now time.Time,
+	includeCurrent bool,
+	minGapSeconds int64,
+) ([]models.InactivityPeriod, int64, int64, int64) {
+	if minGapSeconds <= 0 {
+		minGapSeconds = 1800
+	}
+
+	valid := make([]time.Time, 0, len(timestamps))
+	for _, ts := range timestamps {
+		if !ts.IsZero() {
+			valid = append(valid, ts.UTC())
+		}
+	}
+	sort.Slice(valid, func(i, j int) bool {
+		return valid[i].Before(valid[j])
+	})
+
+	periods := make([]models.InactivityPeriod, 0)
+	var totalInactive, longestGap, currentIdle int64
+
+	for i := 1; i < len(valid); i++ {
+		gap := int64(valid[i].Sub(valid[i-1]).Seconds())
+		if gap >= minGapSeconds {
+			periods = append(periods, models.InactivityPeriod{
+				StartAt:         valid[i-1],
+				EndAt:           valid[i],
+				DurationSeconds: gap,
+			})
+			totalInactive += gap
+			if gap > longestGap {
+				longestGap = gap
+			}
+		}
+	}
+
+	var refLast *time.Time
+	if lastActivity != nil && !lastActivity.IsZero() {
+		t := lastActivity.UTC()
+		refLast = &t
+	}
+	if len(valid) > 0 {
+		lastTS := valid[len(valid)-1]
+		if refLast == nil || lastTS.After(*refLast) {
+			refLast = &lastTS
+		}
+	}
+
+	if refLast != nil && now.UTC().After(*refLast) {
+		currentIdle = int64(now.UTC().Sub(*refLast).Seconds())
+		if includeCurrent && currentIdle >= minGapSeconds {
+			periods = append(periods, models.InactivityPeriod{
+				StartAt:         *refLast,
+				EndAt:           now.UTC(),
+				DurationSeconds: currentIdle,
+				IsCurrent:       true,
+			})
+			totalInactive += currentIdle
+			if currentIdle > longestGap {
+				longestGap = currentIdle
+			}
+		}
+	}
+
+	sort.Slice(periods, func(i, j int) bool {
+		if periods[i].IsCurrent != periods[j].IsCurrent {
+			return periods[i].IsCurrent
+		}
+		return periods[i].EndAt.After(periods[j].EndAt)
+	})
+	if len(periods) > 15 {
+		periods = periods[:15]
+	}
+
+	return periods, totalInactive, longestGap, currentIdle
+}
+
+func (r *ownerRepository) fetchInstitutionTicketIDs(ctx context.Context, institutionID primitive.ObjectID) ([]primitive.ObjectID, error) {
+	cur, err := r.ticketsCol.Find(
+		ctx,
+		bson.M{"institution": institutionID},
+		options.Find().SetProjection(bson.M{"_id": 1}),
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer cur.Close(ctx)
+
+	var docs []struct {
+		ID primitive.ObjectID `bson:"_id"`
+	}
+	if err := cur.All(ctx, &docs); err != nil {
+		return nil, err
+	}
+	ids := make([]primitive.ObjectID, 0, len(docs))
+	for _, d := range docs {
+		ids = append(ids, d.ID)
+	}
+	return ids, nil
+}
+
+func (r *ownerRepository) GetAgentsMonitoring(from, to *time.Time, institutionID *primitive.ObjectID) ([]models.OwnerAgentMonitor, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), ownerQueryTimeout)
 	defer cancel()
 
@@ -1221,9 +2069,23 @@ func (r *ownerRepository) GetAgentsMonitoring(from, to *time.Time) ([]models.Own
 		return []models.OwnerAgentMonitor{}, nil
 	}
 
+	var instTicketIDs []primitive.ObjectID
+	if institutionID != nil {
+		var err error
+		instTicketIDs, err = r.fetchInstitutionTicketIDs(ctx, *institutionID)
+		if err != nil {
+			return nil, err
+		}
+		if len(instTicketIDs) == 0 {
+			return []models.OwnerAgentMonitor{}, nil
+		}
+	}
+
 	now := time.Now().UTC()
 	statsMap := make(map[primitive.ObjectID]*models.OwnerAgentMonitor, len(agents))
 	attendedSets := make(map[primitive.ObjectID]map[primitive.ObjectID]struct{}, len(agents))
+	reopenedSets := make(map[primitive.ObjectID]map[primitive.ObjectID]struct{}, len(agents))
+	agentInstSets := make(map[primitive.ObjectID]map[primitive.ObjectID]struct{}, len(agents))
 	resSum := make(map[primitive.ObjectID]int64, len(agents))
 	resCount := make(map[primitive.ObjectID]int64, len(agents))
 
@@ -1240,6 +2102,8 @@ func (r *ownerRepository) GetAgentsMonitoring(from, to *time.Time) ([]models.Own
 			LastActivityAt: a.LastSeenAt,
 		}
 		attendedSets[a.ID] = make(map[primitive.ObjectID]struct{})
+		reopenedSets[a.ID] = make(map[primitive.ObjectID]struct{})
+		agentInstSets[a.ID] = make(map[primitive.ObjectID]struct{})
 	}
 
 	updateLastActivity := func(agentID primitive.ObjectID, ts time.Time) {
@@ -1254,7 +2118,11 @@ func (r *ownerRepository) GetAgentsMonitoring(from, to *time.Time) ([]models.Own
 	}
 
 	// 1. Tickets asignados y resueltos (atribuidos estrictamente a resolved_by)
-	ticketMatch := mergeDateFilter(bson.M{}, "created_at", from, to)
+	ticketBase := bson.M{}
+	if institutionID != nil {
+		ticketBase["institution"] = *institutionID
+	}
+	ticketMatch := mergeDateFilter(ticketBase, "created_at", from, to)
 	tCur, err := r.ticketsCol.Find(ctx, ticketMatch)
 	if err != nil {
 		return nil, err
@@ -1267,11 +2135,39 @@ func (r *ownerRepository) GetAgentsMonitoring(from, to *time.Time) ([]models.Own
 	}
 
 	resolvedTicketSeen := make(map[primitive.ObjectID]struct{})
+	ticketOwnerByID := make(map[primitive.ObjectID]primitive.ObjectID, len(tickets))
+	ticketInstByID := make(map[primitive.ObjectID]primitive.ObjectID, len(tickets))
+	allInstIDSet := make(map[primitive.ObjectID]struct{})
+
+	recordAgentInst := func(agentID, ticketID primitive.ObjectID) {
+		if instID, ok := ticketInstByID[ticketID]; ok && !instID.IsZero() {
+			if _, exists := agentInstSets[agentID]; exists {
+				agentInstSets[agentID][instID] = struct{}{}
+				allInstIDSet[instID] = struct{}{}
+			}
+		}
+	}
+
 	for _, t := range tickets {
+		if !t.Institution.IsZero() {
+			ticketInstByID[t.ID] = t.Institution
+		}
 		if t.AssignedTo != nil {
+			ticketOwnerByID[t.ID] = *t.AssignedTo
 			if st, ok := statsMap[*t.AssignedTo]; ok {
 				st.AssignedTickets++
 				attendedSets[*t.AssignedTo][t.ID] = struct{}{}
+				recordAgentInst(*t.AssignedTo, t.ID)
+				if t.StateID == ownerStateReopenedID {
+					reopenedSets[*t.AssignedTo][t.ID] = struct{}{}
+				}
+			}
+		} else if t.ResolvedBy != nil {
+			ticketOwnerByID[t.ID] = *t.ResolvedBy
+			if t.StateID == ownerStateReopenedID {
+				if _, ok := statsMap[*t.ResolvedBy]; ok {
+					reopenedSets[*t.ResolvedBy][t.ID] = struct{}{}
+				}
 			}
 		}
 
@@ -1282,6 +2178,7 @@ func (r *ownerRepository) GetAgentsMonitoring(from, to *time.Time) ([]models.Own
 					st.ResolvedTickets++
 					resolvedTicketSeen[t.ID] = struct{}{}
 					attendedSets[*t.ResolvedBy][t.ID] = struct{}{}
+					recordAgentInst(*t.ResolvedBy, t.ID)
 					if t.ResolvedAt != nil {
 						sec := int64(t.ResolvedAt.Sub(t.CreatedAt).Seconds())
 						if sec < 0 {
@@ -1297,10 +2194,14 @@ func (r *ownerRepository) GetAgentsMonitoring(from, to *time.Time) ([]models.Own
 	}
 
 	// 2. Mensajes reales de agentes
-	msgMatch := mergeDateFilter(bson.M{
+	msgBase := bson.M{
 		"role":              bson.M{"$regex": "^(agent|admin|owner)$", "$options": "i"},
 		"is_auto_generated": bson.M{"$ne": true},
-	}, "sent_at", from, to)
+	}
+	if institutionID != nil {
+		msgBase["ticket_id"] = bson.M{"$in": instTicketIDs}
+	}
+	msgMatch := mergeDateFilter(msgBase, "sent_at", from, to)
 	if mCur, err := r.messagesCol.Find(ctx, msgMatch); err == nil {
 		var msgs []models.DBMessage
 		if err := mCur.All(ctx, &msgs); err == nil {
@@ -1308,6 +2209,7 @@ func (r *ownerRepository) GetAgentsMonitoring(from, to *time.Time) ([]models.Own
 				if aid, err := primitive.ObjectIDFromHex(m.SenderID); err == nil {
 					if _, ok := statsMap[aid]; ok {
 						attendedSets[aid][m.TicketID] = struct{}{}
+						recordAgentInst(aid, m.TicketID)
 						updateLastActivity(aid, m.SentAt)
 					}
 				}
@@ -1317,7 +2219,11 @@ func (r *ownerRepository) GetAgentsMonitoring(from, to *time.Time) ([]models.Own
 	}
 
 	// 3. Eventos históricos (transferencias enviadas/recibidas, intentos y resoluciones históricas)
-	evMatch := mergeDateFilter(bson.M{}, "created_at", from, to)
+	evBase := bson.M{}
+	if institutionID != nil {
+		evBase["ticket_id"] = bson.M{"$in": instTicketIDs}
+	}
+	evMatch := mergeDateFilter(evBase, "created_at", from, to)
 	if eCur, err := r.eventsCol.Find(ctx, evMatch); err == nil {
 		var events []models.TicketEvent
 		if err := eCur.All(ctx, &events); err == nil {
@@ -1334,17 +2240,13 @@ func (r *ownerRepository) GetAgentsMonitoring(from, to *time.Time) ([]models.Own
 						st.TransferredOutTickets++
 						st.TransferButtonUses++
 						attendedSets[fromID][ev.TicketID] = struct{}{}
+						recordAgentInst(fromID, ev.TicketID)
 					}
 					if ev.ToAgentID != nil {
 						if st, ok := statsMap[*ev.ToAgentID]; ok {
 							st.TransferredInTickets++
+							recordAgentInst(*ev.ToAgentID, ev.TicketID)
 						}
-					}
-
-				case models.EventTransferCancelled:
-					if st, ok := statsMap[ev.ActorID]; ok {
-						st.TransferCancelled++
-						st.TransferButtonUses++
 					}
 
 				case models.EventTransferFailed:
@@ -1356,6 +2258,16 @@ func (r *ownerRepository) GetAgentsMonitoring(from, to *time.Time) ([]models.Own
 				case models.EventTicketAssigned, models.EventTicketMessageAgent:
 					if _, ok := statsMap[ev.ActorID]; ok {
 						attendedSets[ev.ActorID][ev.TicketID] = struct{}{}
+						recordAgentInst(ev.ActorID, ev.TicketID)
+					}
+
+				case models.EventTicketReopened:
+					if ownerAgentID, ok := ticketOwnerByID[ev.TicketID]; ok {
+						if _, exists := statsMap[ownerAgentID]; exists {
+							reopenedSets[ownerAgentID][ev.TicketID] = struct{}{}
+						}
+					} else if _, exists := statsMap[ev.ActorID]; exists {
+						reopenedSets[ev.ActorID][ev.TicketID] = struct{}{}
 					}
 
 				case models.EventTicketResolved:
@@ -1365,6 +2277,7 @@ func (r *ownerRepository) GetAgentsMonitoring(from, to *time.Time) ([]models.Own
 								st.ResolvedTickets++
 								resolvedTicketSeen[ev.TicketID] = struct{}{}
 								attendedSets[*ev.ResolvedByID][ev.TicketID] = struct{}{}
+								recordAgentInst(*ev.ResolvedByID, ev.TicketID)
 								if ev.ResolutionSeconds != nil && *ev.ResolutionSeconds >= 0 {
 									resSum[*ev.ResolvedByID] += *ev.ResolutionSeconds
 									resCount[*ev.ResolvedByID]++
@@ -1378,11 +2291,34 @@ func (r *ownerRepository) GetAgentsMonitoring(from, to *time.Time) ([]models.Own
 		eCur.Close(ctx)
 	}
 
+	instMap := r.fetchInstitutionMap(ctx, setToSlice(allInstIDSet))
+
 	result := make([]models.OwnerAgentMonitor, 0, len(statsMap))
 	for id, st := range statsMap {
 		st.AttendedTickets = int64(len(attendedSets[id]))
+		st.ReopenedTickets = int64(len(reopenedSets[id]))
+		st.TransferRate = computeTransferRate(st.TransferredOutTickets, st.AttendedTickets)
 		if resCount[id] > 0 {
 			st.AvgResolutionSeconds = resSum[id] / resCount[id]
+		}
+		if len(agentInstSets[id]) > 0 {
+			names := make([]string, 0, len(agentInstSets[id]))
+			for instID := range agentInstSets[id] {
+				if instName, ok := instMap[instID]; ok && strings.TrimSpace(instName) != "" {
+					names = append(names, strings.TrimSpace(instName))
+				}
+			}
+			sort.Strings(names)
+			st.Institutions = names
+		}
+		if institutionID != nil &&
+			st.AssignedTickets == 0 &&
+			st.AttendedTickets == 0 &&
+			st.ResolvedTickets == 0 &&
+			st.ReopenedTickets == 0 &&
+			st.TransferredOutTickets == 0 &&
+			st.TransferredInTickets == 0 {
+			continue
 		}
 		result = append(result, *st)
 	}
@@ -1397,11 +2333,11 @@ func (r *ownerRepository) GetAgentsMonitoring(from, to *time.Time) ([]models.Own
 	return result, nil
 }
 
-func (r *ownerRepository) GetAgentActivity(agentID primitive.ObjectID, from, to *time.Time) (*models.OwnerAgentActivityResponse, error) {
+func (r *ownerRepository) GetAgentActivity(agentID primitive.ObjectID, from, to *time.Time, institutionID *primitive.ObjectID) (*models.OwnerAgentActivityResponse, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), ownerQueryTimeout)
 	defer cancel()
 
-	allMonitors, err := r.GetAgentsMonitoring(from, to)
+	allMonitors, err := r.GetAgentsMonitoring(from, to, institutionID)
 	if err != nil {
 		return nil, err
 	}
@@ -1430,13 +2366,41 @@ func (r *ownerRepository) GetAgentActivity(agentID primitive.ObjectID, from, to 
 		}
 	}
 
+	var instTicketIDs []primitive.ObjectID
+	if institutionID != nil {
+		instTicketIDs, err = r.fetchInstitutionTicketIDs(ctx, *institutionID)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	artLoc := time.FixedZone("ART", -3*3600)
+	activityTimestamps := make([]time.Time, 0, 128)
+	dayAttended := make(map[string]map[primitive.ObjectID]struct{})
+	dayResolved := make(map[string]map[primitive.ObjectID]struct{})
+	dayTransferredOut := make(map[string]int64)
+	addDayTicket := func(m map[string]map[primitive.ObjectID]struct{}, ts time.Time, tid primitive.ObjectID) {
+		if ts.IsZero() {
+			return
+		}
+		day := ts.In(artLoc).Format("2006-01-02")
+		if m[day] == nil {
+			m[day] = make(map[primitive.ObjectID]struct{})
+		}
+		m[day][tid] = struct{}{}
+	}
+
 	// Últimos tickets asignados o resueltos por el agente
-	tFilter := mergeDateFilter(bson.M{
+	tBase := bson.M{
 		"$or": []bson.M{
 			{"assigned_to": agentID},
 			{"resolved_by": agentID},
 		},
-	}, "created_at", from, to)
+	}
+	if institutionID != nil {
+		tBase["institution"] = *institutionID
+	}
+	tFilter := mergeDateFilter(tBase, "created_at", from, to)
 	tCur, err := r.ticketsCol.Find(ctx, tFilter, options.Find().SetSort(bson.D{{Key: "updated_at", Value: -1}}).SetLimit(25))
 	if err != nil {
 		return nil, err
@@ -1445,26 +2409,102 @@ func (r *ownerRepository) GetAgentActivity(agentID primitive.ObjectID, from, to 
 
 	var dbTickets []models.DBTicket
 	_ = tCur.All(ctx, &dbTickets)
+	for _, t := range dbTickets {
+		if t.ResolvedBy != nil && *t.ResolvedBy == agentID && t.ResolvedAt != nil {
+			activityTimestamps = append(activityTimestamps, *t.ResolvedAt)
+			addDayTicket(dayResolved, *t.ResolvedAt, t.ID)
+			addDayTicket(dayAttended, *t.ResolvedAt, t.ID)
+		}
+	}
 	answeredSet, _ := r.getAnsweredTicketIDSet(ctx)
 	recentTickets := r.buildTicketSummaries(ctx, dbTickets, answeredSet)
 
-	// Últimos eventos históricos del agente
-	eFilter := mergeDateFilter(bson.M{
+	// Eventos históricos del agente (hasta 500 para analítica real; top 40 para listado)
+	eBase := bson.M{
+		"event_type": bson.M{"$ne": "TRANSFER_CANCELLED"},
 		"$or": []bson.M{
 			{"actor_id": agentID},
 			{"from_agent_id": agentID},
 			{"to_agent_id": agentID},
 			{"resolved_by_id": agentID},
 		},
-	}, "created_at", from, to)
-	eCur, err := r.eventsCol.Find(ctx, eFilter, options.Find().SetSort(bson.D{{Key: "created_at", Value: -1}}).SetLimit(40))
+	}
+	if institutionID != nil {
+		if len(instTicketIDs) == 0 {
+			eBase["ticket_id"] = primitive.NilObjectID
+		} else {
+			eBase["ticket_id"] = bson.M{"$in": instTicketIDs}
+		}
+	}
+	eFilter := mergeDateFilter(eBase, "created_at", from, to)
+	eCur, err := r.eventsCol.Find(ctx, eFilter, options.Find().SetSort(bson.D{{Key: "created_at", Value: -1}}).SetLimit(500))
 	if err != nil {
 		return nil, err
 	}
 	defer eCur.Close(ctx)
 
-	var dbEvents []models.TicketEvent
-	_ = eCur.All(ctx, &dbEvents)
+	var allEvents []models.TicketEvent
+	_ = eCur.All(ctx, &allEvents)
+
+	for _, ev := range allEvents {
+		isAgentAction := ev.ActorID == agentID ||
+			(ev.FromAgentID != nil && *ev.FromAgentID == agentID) ||
+			(ev.ResolvedByID != nil && *ev.ResolvedByID == agentID)
+		if isAgentAction {
+			activityTimestamps = append(activityTimestamps, ev.CreatedAt)
+		}
+
+		switch ev.EventType {
+		case models.EventTransferCompleted:
+			fromID := ev.ActorID
+			if ev.FromAgentID != nil {
+				fromID = *ev.FromAgentID
+			}
+			if fromID == agentID {
+				day := ev.CreatedAt.In(artLoc).Format("2006-01-02")
+				dayTransferredOut[day]++
+				addDayTicket(dayAttended, ev.CreatedAt, ev.TicketID)
+			}
+		case models.EventTicketResolved:
+			if ev.ResolvedByID != nil && *ev.ResolvedByID == agentID {
+				addDayTicket(dayResolved, ev.CreatedAt, ev.TicketID)
+				addDayTicket(dayAttended, ev.CreatedAt, ev.TicketID)
+			}
+		case models.EventTicketAssigned, models.EventTicketMessageAgent:
+			if ev.ActorID == agentID {
+				addDayTicket(dayAttended, ev.CreatedAt, ev.TicketID)
+			}
+		}
+	}
+
+	// Mensajes reales enviados por el agente para enriquecer franja horaria e inactividad
+	mBase := bson.M{
+		"sender_id":         agentID.Hex(),
+		"is_auto_generated": bson.M{"$ne": true},
+	}
+	if institutionID != nil {
+		if len(instTicketIDs) == 0 {
+			mBase["ticket_id"] = primitive.NilObjectID
+		} else {
+			mBase["ticket_id"] = bson.M{"$in": instTicketIDs}
+		}
+	}
+	mFilter := mergeDateFilter(mBase, "sent_at", from, to)
+	if mCur, err := r.messagesCol.Find(ctx, mFilter, options.Find().SetSort(bson.D{{Key: "sent_at", Value: -1}}).SetLimit(500)); err == nil {
+		var msgs []models.DBMessage
+		if err := mCur.All(ctx, &msgs); err == nil {
+			for _, m := range msgs {
+				activityTimestamps = append(activityTimestamps, m.SentAt)
+				addDayTicket(dayAttended, m.SentAt, m.TicketID)
+			}
+		}
+		mCur.Close(ctx)
+	}
+
+	dbEvents := allEvents
+	if len(dbEvents) > 40 {
+		dbEvents = dbEvents[:40]
+	}
 
 	userIDSet := make(map[primitive.ObjectID]struct{})
 	for _, ev := range dbEvents {
@@ -1510,10 +2550,57 @@ func (r *ownerRepository) GetAgentActivity(agentID primitive.ObjectID, from, to 
 		})
 	}
 
+	// Desempeño diario ordenado cronológicamente (máx. últimos 30 días activos)
+	daySet := make(map[string]struct{})
+	for d := range dayAttended {
+		daySet[d] = struct{}{}
+	}
+	for d := range dayResolved {
+		daySet[d] = struct{}{}
+	}
+	for d := range dayTransferredOut {
+		daySet[d] = struct{}{}
+	}
+	days := make([]string, 0, len(daySet))
+	for d := range daySet {
+		days = append(days, d)
+	}
+	sort.Strings(days)
+	if len(days) > 30 {
+		days = days[len(days)-30:]
+	}
+	dailyPerf := make([]models.AgentDailyPerformance, 0, len(days))
+	for _, d := range days {
+		dailyPerf = append(dailyPerf, models.AgentDailyPerformance{
+			Date:           d,
+			Attended:       int64(len(dayAttended[d])),
+			Resolved:       int64(len(dayResolved[d])),
+			TransferredOut: dayTransferredOut[d],
+		})
+	}
+
+	hourlyDist, timeSlots := buildAgentTimeDistribution(activityTimestamps, artLoc)
+	now := time.Now().UTC()
+	includeCurrentIdle := to == nil || !to.Before(now.Add(-5*time.Minute))
+	inactivityPeriods, totalInactive, longestGap, currentIdle := buildAgentInactivityPeriods(
+		activityTimestamps,
+		target.LastActivityAt,
+		now,
+		includeCurrentIdle,
+		1800,
+	)
+
 	return &models.OwnerAgentActivityResponse{
-		Agent:         *target,
-		RecentTickets: recentTickets,
-		RecentEvents:  recentEvents,
+		Agent:              *target,
+		RecentTickets:      recentTickets,
+		RecentEvents:       recentEvents,
+		DailyPerformance:   dailyPerf,
+		HourlyDistribution: hourlyDist,
+		TimeSlots:          timeSlots,
+		InactivityPeriods:  inactivityPeriods,
+		TotalInactiveSecs:  totalInactive,
+		LongestGapSecs:     longestGap,
+		CurrentIdleSecs:    currentIdle,
 	}, nil
 }
 
@@ -1635,6 +2722,52 @@ func (r *ownerRepository) CountActiveOwners() (int64, error) {
 	return r.usersCol.CountDocuments(ctx, filter)
 }
 
+func nextUsersHSIID(ctx context.Context, col *mongo.Collection) int32 {
+	var doc struct {
+		ID int64 `bson:"id"`
+	}
+	err := col.FindOne(
+		ctx,
+		bson.M{"id": bson.M{"$type": []string{"int", "long"}}},
+		options.FindOne().SetSort(bson.D{{Key: "id", Value: -1}}).SetProjection(bson.M{"id": 1}),
+	).Decode(&doc)
+	if err != nil || doc.ID < 0 || doc.ID >= math.MaxInt32-1 {
+		return 1
+	}
+	return int32(doc.ID) + 1
+}
+
+func buildUsersHSIInsertDoc(user *models.User, hsiID int32, now time.Time) bson.M {
+	var passwordVal any = nil
+	if user.Password != nil {
+		passwordVal = *user.Password
+	}
+
+	doc := bson.M{
+		"_id":                   user.ID,
+		"id":                    hsiID,
+		"username":              user.Username,
+		"first_name":            user.FirstName,
+		"last_name":             user.LastName,
+		"identification_number": user.DNI,
+		"role":                  user.Role,
+		"enable":                user.IsActive,
+		"deleted":               false,
+		"password":              passwordVal,
+		"created_on":            now,
+		"updated_on":            now,
+		"created_at":            now,
+		"updated_at":            now,
+	}
+	if strings.TrimSpace(user.MiddleNames) != "" {
+		doc["middle_names"] = strings.TrimSpace(user.MiddleNames)
+	}
+	if strings.TrimSpace(user.Specialization) != "" {
+		doc["specialization"] = strings.TrimSpace(user.Specialization)
+	}
+	return doc
+}
+
 func (r *ownerRepository) CreateUser(user *models.User) (*models.User, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), defaultTimeout)
 	defer cancel()
@@ -1642,23 +2775,44 @@ func (r *ownerRepository) CreateUser(user *models.User) (*models.User, error) {
 	if user.ID.IsZero() {
 		user.ID = primitive.NewObjectID()
 	}
+	hsiID := int32(user.HSIID)
+	if hsiID <= 0 {
+		hsiID = nextUsersHSIID(ctx, r.usersCol)
+		user.HSIID = int(hsiID)
+	}
+
 	now := time.Now().UTC()
+	user.CreatedOn = &now
+	user.UpdatedOn = &now
 	user.CreatedAt = &now
 	user.UpdatedAt = &now
-// --- Estadísticas FAQ separadas  --
+	user.Deleted = false
 
-	if _, err := r.usersCol.InsertOne(ctx, user); err != nil {
+	doc := buildUsersHSIInsertDoc(user, hsiID, now)
+	if _, err := r.usersCol.InsertOne(ctx, doc); err != nil {
 		return nil, err
 	}
 	return user, nil
+}
+
+func buildUserUpdateDoc(setFields bson.M) bson.M {
+	update := bson.M{"$set": setFields}
+	if _, hasPwd := setFields["password"]; hasPwd {
+		// Limpia el campo legado "Password" (mayúscula) para evitar que sobrescriba "password" al decodificar en login
+		update["$unset"] = bson.M{"Password": ""}
+	}
+	return update
 }
 
 func (r *ownerRepository) UpdateUser(id primitive.ObjectID, setFields bson.M) (*models.User, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), defaultTimeout)
 	defer cancel()
 
-	setFields["updated_at"] = time.Now().UTC()
-	if _, err := r.usersCol.UpdateOne(ctx, bson.M{"_id": id}, bson.M{"$set": setFields}); err != nil {
+	now := time.Now().UTC()
+	setFields["updated_at"] = now
+	setFields["updated_on"] = now
+	update := buildUserUpdateDoc(setFields)
+	if _, err := r.usersCol.UpdateOne(ctx, bson.M{"_id": id}, update); err != nil {
 		return nil, err
 	}
 	return r.FindUserByID(id)
@@ -1671,10 +2825,12 @@ func (r *ownerRepository) SoftDeleteUser(id primitive.ObjectID) error {
 	now := time.Now().UTC()
 	update := bson.M{
 		"$set": bson.M{
+			"deleted":              true,
 			"deleted_at":           now,
 			"enable":               false,
 			"is_online_forced_off": true,
 			"updated_at":           now,
+			"updated_on":           now,
 		},
 	}
 	_, err := r.usersCol.UpdateOne(ctx, bson.M{"_id": id}, update)
@@ -1694,6 +2850,7 @@ func (r *ownerRepository) GetTicketsFaqStats(period string, from, to *time.Time,
 	match := mergeDateFilter(bson.M{}, "created_at", from, to)
 	cur, err := r.ticketsCol.Find(ctx, match, options.Find().SetProjection(bson.M{
 		"title":      1,
+		"tags":       1,
 		"created_at": 1,
 	}))
 	if err != nil {
@@ -1702,12 +2859,16 @@ func (r *ownerRepository) GetTicketsFaqStats(period string, from, to *time.Time,
 	defer cur.Close(ctx)
 
 	var tickets []struct {
-		Title     string    `bson:"title"`
-		CreatedAt time.Time `bson:"created_at"`
+		Title     string        `bson:"title"`
+		Tags      []interface{} `bson:"tags"`
+		CreatedAt time.Time     `bson:"created_at"`
 	}
 	if err := cur.All(ctx, &tickets); err != nil {
 		return nil, err
 	}
+
+	// Resolver nombres de etiquetas en lote (incluyendo referencias encadenadas y catálogo base)
+	tagCatalog := r.fetchAllResolvedTags(ctx)
 
 	type groupBucket struct {
 		display   string
@@ -1716,9 +2877,27 @@ func (r *ownerRepository) GetTicketsFaqStats(period string, from, to *time.Time,
 	}
 	groups := make(map[string]*groupBucket)
 	dayCounts := make(map[string]int64)
+	tagCounts := make(map[string]int64)
+	tagDisplay := make(map[string]string)
 	var total int64
+	var totalTicketsForTags int64
 
 	for _, t := range tickets {
+		totalTicketsForTags++
+		resolvedTags := resolveTicketTagNames(nil, t.Tags, tagCatalog)
+		if len(resolvedTags) == 0 {
+			tagCounts["__none__"]++
+			tagDisplay["__none__"] = "Sin etiqueta"
+		} else {
+			for _, name := range resolvedTags {
+				tKey := strings.ToLower(name)
+				tagCounts[tKey]++
+				if _, ok := tagDisplay[tKey]; !ok {
+					tagDisplay[tKey] = name
+				}
+			}
+		}
+
 		raw := strings.TrimSpace(t.Title)
 		key := normalizeStatQuestion(raw)
 		if key == "" {
@@ -1740,6 +2919,31 @@ func (r *ownerRepository) GetTicketsFaqStats(period string, from, to *time.Time,
 			b.originals[raw] = struct{}{}
 		}
 	}
+
+	tagRanking := make([]models.TagStatItem, 0, len(tagCounts))
+	for tKey, cnt := range tagCounts {
+		pct := 0.0
+		if totalTicketsForTags > 0 {
+			pct = math.Round((float64(cnt)/float64(totalTicketsForTags))*10000) / 100
+		}
+		tagRanking = append(tagRanking, models.TagStatItem{
+			Tag:        tagDisplay[tKey],
+			Count:      cnt,
+			Percentage: pct,
+		})
+	}
+	sort.Slice(tagRanking, func(i, j int) bool {
+		if tagRanking[i].Count != tagRanking[j].Count {
+			return tagRanking[i].Count > tagRanking[j].Count
+		}
+		if tagRanking[i].Tag == "Sin etiqueta" {
+			return false
+		}
+		if tagRanking[j].Tag == "Sin etiqueta" {
+			return true
+		}
+		return tagRanking[i].Tag < tagRanking[j].Tag
+	})
 
 	ranking := make([]models.FaqFrequencyItem, 0, len(groups))
 	for k, b := range groups {
@@ -1786,6 +2990,7 @@ func (r *ownerRepository) GetTicketsFaqStats(period string, from, to *time.Time,
 		UniqueGroups:   len(groups),
 		Ranking:        ranking,
 		EvolutionByDay: evolution,
+		TagRanking:     tagRanking,
 	}, nil
 }
 
@@ -1997,24 +3202,183 @@ func (r *ownerRepository) fetchTicketMap(ctx context.Context, ids []primitive.Ob
 	return res
 }
 
-func (r *ownerRepository) fetchTagMap(ctx context.Context, ids []primitive.ObjectID) map[primitive.ObjectID]string {
-	res := make(map[primitive.ObjectID]string, len(ids))
-	if len(ids) == 0 {
+func (r *ownerRepository) fetchAllResolvedTags(ctx context.Context) map[primitive.ObjectID]string {
+	rawMap := make(map[primitive.ObjectID]string, len(ownerDefaultTagIDToName)+16)
+	for id, name := range ownerDefaultTagIDToName {
+		rawMap[id] = name
+	}
+
+	cur, err := r.tagsCol.Find(ctx, bson.M{})
+	if err == nil {
+		defer cur.Close(ctx)
+		var docs []bson.M
+		if err := cur.All(ctx, &docs); err == nil {
+			for _, doc := range docs {
+				id, ok := doc["_id"].(primitive.ObjectID)
+				if !ok {
+					continue
+				}
+				name := extractTagNameFromDoc(doc)
+				if name != "" {
+					rawMap[id] = name
+				}
+			}
+		}
+	}
+
+	return resolveChainedTagMap(rawMap)
+}
+
+func extractTagNameFromDoc(doc bson.M) string {
+	for _, key := range []string{"name", "Name", "label", "tag", "title"} {
+		if s, ok := doc[key].(string); ok {
+			if trimmed := strings.TrimSpace(s); trimmed != "" {
+				return trimmed
+			}
+		}
+	}
+	return ""
+}
+
+func resolveChainedTagMap(rawMap map[primitive.ObjectID]string) map[primitive.ObjectID]string {
+	resolved := make(map[primitive.ObjectID]string, len(rawMap))
+	for id, rawName := range rawMap {
+		current := strings.TrimSpace(rawName)
+		for depth := 0; depth < 5; depth++ {
+			nextID, err := primitive.ObjectIDFromHex(current)
+			if err != nil {
+				break
+			}
+			nextName, exists := rawMap[nextID]
+			if !exists || strings.TrimSpace(nextName) == "" || strings.EqualFold(nextName, current) {
+				break
+			}
+			current = strings.TrimSpace(nextName)
+		}
+		if _, err := primitive.ObjectIDFromHex(current); err != nil && current != "" {
+			resolved[id] = current
+		}
+	}
+	return resolved
+}
+
+func (r *ownerRepository) fetchRawTicketTagsMap(ctx context.Context, ticketIDs []primitive.ObjectID) map[primitive.ObjectID][]interface{} {
+	res := make(map[primitive.ObjectID][]interface{}, len(ticketIDs))
+	if len(ticketIDs) == 0 {
 		return res
 	}
-	cur, err := r.tagsCol.Find(ctx, bson.M{"_id": bson.M{"$in": ids}})
+	cur, err := r.ticketsCol.Find(
+		ctx,
+		bson.M{"_id": bson.M{"$in": ticketIDs}},
+		options.Find().SetProjection(bson.M{"tags": 1}),
+	)
 	if err != nil {
 		return res
 	}
 	defer cur.Close(ctx)
 
-	var tags []models.DBTag
-	if err := cur.All(ctx, &tags); err == nil {
-		for _, t := range tags {
-			res[t.ID] = t.Name
+	var docs []struct {
+		ID   primitive.ObjectID `bson:"_id"`
+		Tags []interface{}      `bson:"tags"`
+	}
+	if err := cur.All(ctx, &docs); err == nil {
+		for _, d := range docs {
+			res[d.ID] = d.Tags
 		}
 	}
 	return res
+}
+
+func resolveTicketTagNames(objIDs []primitive.ObjectID, rawValues []interface{}, catalog map[primitive.ObjectID]string) []string {
+	out := make([]string, 0, len(objIDs)+len(rawValues))
+	seen := make(map[string]struct{})
+
+	addName := func(raw string) {
+		name := strings.TrimSpace(raw)
+		if name == "" {
+			return
+		}
+		if oid, err := primitive.ObjectIDFromHex(name); err == nil {
+			if mapped, ok := catalog[oid]; ok && mapped != "" {
+				name = mapped
+			} else {
+				return
+			}
+		}
+		key := strings.ToLower(name)
+		if _, dup := seen[key]; dup {
+			return
+		}
+		seen[key] = struct{}{}
+		out = append(out, name)
+	}
+
+	if len(rawValues) > 0 {
+		for _, v := range rawValues {
+			switch tv := v.(type) {
+			case primitive.ObjectID:
+				if mapped, ok := catalog[tv]; ok {
+					addName(mapped)
+				}
+			case string:
+				addName(tv)
+			}
+		}
+	} else {
+		for _, tid := range objIDs {
+			if mapped, ok := catalog[tid]; ok {
+				addName(mapped)
+			}
+		}
+	}
+	return out
+}
+
+func matchTagFilterValues(catalog map[primitive.ObjectID]string, tagFilter string) []interface{} {
+	target := strings.TrimSpace(tagFilter)
+	if target == "" {
+		return nil
+	}
+	vals := make([]interface{}, 0, 8)
+	seenHex := make(map[string]struct{})
+
+	addOID := func(oid primitive.ObjectID) {
+		hex := oid.Hex()
+		if _, ok := seenHex[hex]; ok {
+			return
+		}
+		seenHex[hex] = struct{}{}
+		vals = append(vals, oid, hex)
+	}
+
+	if oid, err := primitive.ObjectIDFromHex(target); err == nil {
+		addOID(oid)
+		if resolvedName, ok := catalog[oid]; ok {
+			target = resolvedName
+		}
+	}
+
+	vals = append(vals, target)
+	for id, name := range catalog {
+		if strings.EqualFold(name, target) {
+			addOID(id)
+		}
+	}
+	return vals
+}
+
+func searchTagValuesByQuery(catalog map[primitive.ObjectID]string, query string) []interface{} {
+	qLower := strings.ToLower(strings.TrimSpace(query))
+	if qLower == "" {
+		return nil
+	}
+	vals := make([]interface{}, 0, 8)
+	for id, name := range catalog {
+		if strings.Contains(strings.ToLower(name), qLower) {
+			vals = append(vals, id, id.Hex(), name)
+		}
+	}
+	return vals
 }
 
 func (r *ownerRepository) searchUserIDs(ctx context.Context, regex bson.M) []primitive.ObjectID {
@@ -2059,10 +3423,30 @@ func (r *ownerRepository) searchInstitutionIDs(ctx context.Context, regex bson.M
 	return out
 }
 
+func (r *ownerRepository) searchTagIDs(ctx context.Context, regex bson.M) []primitive.ObjectID {
+	cur, err := r.tagsCol.Find(ctx, bson.M{"name": regex}, options.Find().SetProjection(bson.M{"_id": 1}).SetLimit(100))
+	if err != nil {
+		return nil
+	}
+	defer cur.Close(ctx)
+
+	var docs []struct {
+		ID primitive.ObjectID `bson:"_id"`
+	}
+	_ = cur.All(ctx, &docs)
+	out := make([]primitive.ObjectID, 0, len(docs))
+	for _, d := range docs {
+		out = append(out, d.ID)
+	}
+	return out
+}
+
 func toOwnerUserDTO(u *models.User, now time.Time) models.OwnerUserDTO {
 	createdAt := u.ID.Timestamp()
 	if u.CreatedAt != nil && !u.CreatedAt.IsZero() {
 		createdAt = *u.CreatedAt
+	} else if u.CreatedOn != nil && !u.CreatedOn.IsZero() {
+		createdAt = *u.CreatedOn
 	}
 	return models.OwnerUserDTO{
 		ID:             u.ID.Hex(),
@@ -2073,6 +3457,7 @@ func toOwnerUserDTO(u *models.User, now time.Time) models.OwnerUserDTO {
 		Role:           u.Role,
 		DNI:            u.DNI,
 		Specialization: u.Specialization,
+		HasPassword:    u.Password != nil && strings.TrimSpace(*u.Password) != "",
 		IsActive:       u.IsActive,
 		IsOnline:       isUserOnline(u, now),
 		LastSeenAt:     u.LastSeenAt,
