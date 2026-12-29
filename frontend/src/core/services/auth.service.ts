@@ -11,6 +11,9 @@ export interface UserProfile {
   fullName: string;
   role: string;
   dni?: string;
+  email?: string;
+  emailVerified?: boolean;
+  shouldPromptEmail?: boolean;
 }
 
 export interface AuthLoginData {
@@ -19,12 +22,39 @@ export interface AuthLoginData {
   last_name?: string;
   username?: string;
   dni?: string;
+  email?: string;
+  email_verified?: boolean;
+  should_prompt_email?: boolean;
 }
 
 export interface AuthApiResponse {
   status: 'success' | 'requires_registration' | 'error';
   data?: AuthLoginData;
   message?: string;
+}
+
+export interface EmailStatusData {
+  email: string;
+  email_verified: boolean;
+  email_prompt_dismissed: boolean;
+  should_prompt_email: boolean;
+}
+
+export interface EmailStatusResponse {
+  status: string;
+  message?: string;
+  data?: EmailStatusData;
+}
+
+export interface RequestEmailCodeResponse {
+  status: string;
+  message?: string;
+  email?: string;
+  cooldown_seconds?: number;
+}
+
+export interface AccountEmailError extends Error {
+  cooldownSeconds?: number;
 }
 
 interface JwtPayload {
@@ -142,6 +172,79 @@ export class AuthService {
       );
   }
 
+  // --- Verificación de correo electrónico de la cuenta ---
+
+  refreshEmailStatus(): Observable<EmailStatusResponse> {
+    return this.http.get<EmailStatusResponse>(`${this.apiUrl}/account/email/status`).pipe(
+      tap(res => {
+        if (res?.status === 'success' && res.data) {
+          this.patchCurrentUserEmail({
+            email: res.data.email || '',
+            emailVerified: !!res.data.email_verified,
+            shouldPromptEmail: !!res.data.should_prompt_email
+          });
+        }
+      })
+    );
+  }
+
+  requestEmailVerificationCode(email: string): Observable<RequestEmailCodeResponse> {
+    return this.http
+      .post<RequestEmailCodeResponse>(`${this.apiUrl}/account/email/request-code`, {
+        email: email.trim()
+      })
+      .pipe(
+        catchError(err => {
+          const customErr: AccountEmailError = new Error(
+            err.error?.error || err.error?.message || 'No se pudo enviar el código de verificación.'
+          );
+          if (typeof err.error?.cooldown_seconds === 'number') {
+            customErr.cooldownSeconds = err.error.cooldown_seconds;
+          }
+          return throwError(() => customErr);
+        })
+      );
+  }
+
+  verifyEmailCode(code: string): Observable<EmailStatusResponse> {
+    return this.http
+      .post<EmailStatusResponse>(`${this.apiUrl}/account/email/verify`, {
+        code: code.trim()
+      })
+      .pipe(
+        tap(res => {
+          if (res?.status === 'success' && res.data) {
+            this.patchCurrentUserEmail({
+              email: res.data.email || '',
+              emailVerified: !!res.data.email_verified,
+              shouldPromptEmail: !!res.data.should_prompt_email
+            });
+          }
+        }),
+        catchError(err =>
+          throwError(
+            () => new Error(err.error?.error || err.error?.message || 'Código inválido o vencido.')
+          )
+        )
+      );
+  }
+
+  dismissEmailPrompt(): Observable<{ status: string; message?: string }> {
+    return this.http
+      .post<{ status: string; message?: string }>(`${this.apiUrl}/account/email/dismiss`, {})
+      .pipe(
+        tap(() => {
+          this.patchCurrentUserEmail({ shouldPromptEmail: false });
+        }),
+        catchError(err => {
+          this.patchCurrentUserEmail({ shouldPromptEmail: false });
+          return throwError(
+            () => new Error(err.error?.error || err.error?.message || 'No se pudo guardar la preferencia.')
+          );
+        })
+      );
+  }
+
   logout(): Observable<AuthApiResponse | null> {
     return this.http.post<AuthApiResponse>(`${this.apiUrl}/auth/logout`, {}).pipe(
       tap(() => this.clearSession()),
@@ -159,6 +262,21 @@ export class AuthService {
   }
 
   // --- Helpers internos ---
+
+  private patchCurrentUserEmail(
+    patch: Partial<Pick<UserProfile, 'email' | 'emailVerified' | 'shouldPromptEmail'>>
+  ): void {
+    const current = this.currentUser();
+    if (!current) return;
+
+    const updated: UserProfile = {
+      ...current,
+      ...patch
+    };
+
+    this.setStorageItem(USER_STORAGE_KEY, JSON.stringify(updated));
+    this.currentUser.set(updated);
+  }
 
   private processSuccessfulLogin(
     data: AuthLoginData,
@@ -188,7 +306,10 @@ export class AuthService {
       lastName,
       fullName,
       role: resolvedRole,
-      ...(opts.dni ? { dni: opts.dni } : {})
+      ...(opts.dni ? { dni: opts.dni } : {}),
+      email: data.email || '',
+      emailVerified: !!data.email_verified,
+      shouldPromptEmail: !!data.should_prompt_email
     };
 
     const loginRoute =
@@ -319,7 +440,6 @@ export class AuthService {
         sessionStorage.setItem(key, value);
       }
     } catch {
-      // Ignorar errores de cuota o modo privado
     }
   }
 
@@ -329,7 +449,7 @@ export class AuthService {
         sessionStorage.removeItem(key);
       }
     } catch {
-      // Ignorar errores de almacenamiento
+
     }
   }
 }

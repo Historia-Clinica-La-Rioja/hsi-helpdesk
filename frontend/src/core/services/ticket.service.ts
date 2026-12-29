@@ -8,7 +8,16 @@ export interface TicketMessage {
   sender_id: string;
   role: 'bot' | 'user' | 'agent' | 'system' | 'admin' | 'owner';
   content: string;
+  attachments?: string[];
   created_at: Date;
+}
+
+export interface UploadedAttachment {
+  id: string;
+  url: string;
+  file_name: string;
+  content_type: string;
+  size: number;
 }
 
 export interface Ticket {
@@ -37,6 +46,7 @@ export interface Ticket {
   creator_name?: string;
   creator_email?: string;
   agent_name?: string;
+  contact_email?: string;
 }
 
 export interface AgentSummary {
@@ -150,37 +160,38 @@ export class TicketService {
   }
 
   createTicket(
-    _email: string,
-    institution: string,
-    priority: string,
-    title: string,
-    description: string,
-    tags: string[],
-    attachments: string[]
-  ): Observable<CreateTicketResponse> {
-    return this.http
-      .post<any>(`${this.apiUrl}/tickets`, {
-        title,
-        description,
-        institution,
-        priority,
-        tags,
-        attachments
+  email: string,
+  institution: string,
+  priority: string,
+  title: string,
+  description: string,
+  tags: string[],
+  attachments: string[]
+): Observable<CreateTicketResponse> {
+  return this.http
+    .post<any>(`${this.apiUrl}/tickets`, {
+      email: email.trim().toLowerCase(),
+      title,
+      description,
+      institution,
+      priority,
+      tags,
+      attachments
+    })
+    .pipe(
+      map(res => ({
+        message: res.message,
+        ticket: this.normalizeTicket(res.ticket)
+      })),
+      tap(res => {
+        if (res.ticket?.id) {
+          this.allTickets.update(list =>
+            list.some(t => t.id === res.ticket.id) ? list : [res.ticket, ...list]
+          );
+        }
       })
-      .pipe(
-        map(res => ({
-          message: res.message,
-          ticket: this.normalizeTicket(res.ticket)
-        })),
-        tap(res => {
-          if (res.ticket?.id) {
-            this.allTickets.update(list =>
-              list.some(t => t.id === res.ticket.id) ? list : [res.ticket, ...list]
-            );
-          }
-        })
-      );
-  }
+    );
+}
 
   updateTicket(
     id: string,
@@ -210,21 +221,19 @@ export class TicketService {
       );
   }
 
-  addComment(ticketId: string, text: string): Observable<TicketMessage> {
+  uploadAttachment(file: File): Observable<UploadedAttachment> {
+    const formData = new FormData();
+    formData.append('file', file);
+    return this.http.post<UploadedAttachment>(`${this.apiUrl}/attachments`, formData);
+  }
+
+  addComment(ticketId: string, content: string, attachments: string[] = []): Observable<TicketMessage> {
     return this.http
-      .post<any>(`${this.apiUrl}/tickets/${ticketId}/messages`, { content: text })
-      .pipe(
-        map(raw => this.normalizeMessage(raw)),
-        tap(newMsg => {
-          this.allTickets.update(list =>
-            list.map(t =>
-              t.id === ticketId
-                ? { ...t, messages: [...(t.messages || []), newMsg] }
-                : t
-            )
-          );
-        })
-      );
+      .post<any>(`${this.apiUrl}/tickets/${ticketId}/messages`, {
+        content,
+        attachments
+      })
+      .pipe(map(raw => this.normalizeMessage(raw)));
   }
 
   updateTicketStatus(id: string, status: string): Observable<Ticket> {
@@ -313,8 +322,8 @@ export class TicketService {
     const createdAt = this.parseDate(raw.created_at) ?? new Date();
     return {
       ...raw,
-      tags: raw.tags || [],
-      attachments: raw.attachments || [],
+      tags: Array.isArray(raw.tags) ? raw.tags : [],
+      attachments: Array.isArray(raw.attachments) ? raw.attachments : [],
       created_at: createdAt,
       updated_at: this.parseDate(raw.updated_at) ?? createdAt,
       closed_at: this.parseDate(raw.closed_at),
@@ -332,7 +341,8 @@ export class TicketService {
       id: raw.id,
       sender_id: raw.sender_id,
       role: raw.role,
-      content: raw.content,
+      content: raw.content || '',
+      attachments: Array.isArray(raw.attachments) ? raw.attachments : [],
       created_at: this.parseDate(raw.created_at) ?? new Date()
     };
   }
