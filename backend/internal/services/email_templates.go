@@ -159,7 +159,7 @@ var (
 </p>
 <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:16px;">
   <tr><td style="padding:4px 0;font-size:13px;color:#64748b;">Número de ticket</td></tr>
-  <tr><td style="padding:0 0 10px 0;font-size:15px;font-weight:700;color:#0f172a;">{{.ShortCode}} <span style="font-size:12px;font-weight:400;color:#64748b;">({{.TicketID}})</span></td></tr>
+  <tr><td style="padding:0 0 10px 0;font-size:15px;font-weight:700;color:#0f172a;">{{.ShortCode}}</td></tr>
   <tr><td style="padding:4px 0;font-size:13px;color:#64748b;">Asunto</td></tr>
   <tr><td style="padding:0 0 10px 0;font-size:15px;font-weight:600;color:#0f172a;">{{.Title}}</td></tr>
   <tr><td style="padding:4px 0;font-size:13px;color:#64748b;">Agente asignado</td></tr>
@@ -185,7 +185,7 @@ var (
 </p>
 <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:16px;margin-bottom:16px;">
   <tr><td style="padding:4px 0;font-size:13px;color:#64748b;">Número de ticket</td></tr>
-  <tr><td style="padding:0 0 10px 0;font-size:15px;font-weight:700;color:#0f172a;">{{.ShortCode}} <span style="font-size:12px;font-weight:400;color:#64748b;">({{.TicketID}})</span></td></tr>
+  <tr><td style="padding:0 0 10px 0;font-size:15px;font-weight:700;color:#0f172a;">{{.ShortCode}}</td></tr>
   <tr><td style="padding:4px 0;font-size:13px;color:#64748b;">Asunto</td></tr>
   <tr><td style="padding:0 0 10px 0;font-size:15px;font-weight:600;color:#0f172a;">{{.Title}}</td></tr>
   {{if .FromAgentName}}
@@ -211,7 +211,7 @@ var (
 </p>
 <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:16px;margin-bottom:16px;">
   <tr><td style="padding:4px 0;font-size:13px;color:#64748b;">Número de ticket</td></tr>
-  <tr><td style="padding:0 0 10px 0;font-size:15px;font-weight:700;color:#0f172a;">{{.ShortCode}} <span style="font-size:12px;font-weight:400;color:#64748b;">({{.TicketID}})</span></td></tr>
+  <tr><td style="padding:0 0 10px 0;font-size:15px;font-weight:700;color:#0f172a;">{{.ShortCode}}</td></tr>
   <tr><td style="padding:4px 0;font-size:13px;color:#64748b;">Tema discutido</td></tr>
   <tr><td style="padding:0 0 10px 0;font-size:15px;font-weight:600;color:#0f172a;">{{.Title}}{{if .TagsText}} <span style="font-size:12px;font-weight:500;color:#0f766e;">({{.TagsText}})</span>{{end}}</td></tr>
   <tr><td style="padding:4px 0;font-size:13px;color:#64748b;">Resuelto por</td></tr>
@@ -245,7 +245,7 @@ var (
   {{end}}
 </p>
 <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:16px;margin-bottom:16px;">
-  <tr><td style="padding:3px 0;font-size:13px;color:#64748b;">Número de ticket: <strong style="color:#0f172a;">{{.ShortCode}}</strong> <span style="font-size:12px;color:#64748b;">({{.TicketID}})</span></td></tr>
+  <tr><td style="padding:3px 0;font-size:13px;color:#64748b;">Número de ticket: <strong style="color:#0f172a;">{{.ShortCode}}</strong></td></tr>
   <tr><td style="padding:3px 0;font-size:13px;color:#64748b;">Asunto: <strong style="color:#0f172a;">{{.Title}}</strong></td></tr>
   <tr><td style="padding:3px 0;font-size:13px;color:#64748b;">Usuario: <strong style="color:#0f172a;">{{.UserName}}</strong></td></tr>
   <tr><td style="padding:3px 0;font-size:13px;color:#64748b;">Recibido: <strong style="color:#0f172a;">{{.SentAt}}</strong></td></tr>
@@ -305,14 +305,14 @@ func renderTicketAssignedEmail(data TicketAssignedEmailData) (subject, htmlBody,
 	textBody = fmt.Sprintf(
 		"Tu ticket está siendo atendido\n\n"+
 			"Tu solicitud fue asignada a un agente de soporte.\n\n"+
-			"- Número de ticket: %s (%s)\n"+
+			"- Número de ticket: %s\n"+
 			"- Asunto: %s\n"+
 			"- Agente asignado: %s\n"+
 			"- Institución: %s\n"+
 			"- Prioridad: %s\n"+
 			"- Fecha y hora: %s\n\n"+
 			"Seguimiento en el sistema: %s\n",
-		data.ShortCode, data.TicketID, data.Title, data.AgentName, data.Institution, data.Priority, data.AssignedAt, data.PortalURL,
+		data.ShortCode, data.Title, data.AgentName, data.Institution, data.Priority, data.AssignedAt, data.PortalURL,
 	)
 	return subject, htmlBody, textBody, nil
 }
@@ -336,14 +336,14 @@ func renderTicketTransferredEmail(data TicketTransferredEmailData) (subject, htm
 	textBody = fmt.Sprintf(
 		"Tu ticket fue transferido\n\n"+
 			"Tu solicitud fue derivada a otro agente de soporte.\n\n"+
-			"- Número de ticket: %s (%s)\n"+
+			"- Número de ticket: %s\n"+
 			"- Asunto: %s\n"+
 			"- Agente anterior: %s\n"+
 			"- Nuevo agente responsable: %s\n"+
 			"- Motivo de la transferencia: %s\n"+
 			"- Fecha y hora: %s\n\n"+
 			"Seguimiento en el sistema: %s\n",
-		data.ShortCode, data.TicketID, data.Title, data.FromAgentName, data.ToAgentName, data.Reason, data.TransferredAt, data.PortalURL,
+		data.ShortCode, data.Title, data.FromAgentName, data.ToAgentName, data.Reason, data.TransferredAt, data.PortalURL,
 	)
 	return subject, htmlBody, textBody, nil
 }
@@ -375,14 +375,14 @@ func renderTicketResolvedEmail(data TicketResolvedEmailData) (subject, htmlBody,
 	textBody = fmt.Sprintf(
 		"Confirmación de ticket resuelto\n\n"+
 			"Tu ticket fue marcado como Resuelto.\n\n"+
-			"- Número de ticket: %s (%s)\n"+
+			"- Número de ticket: %s\n"+
 			"- Tema discutido: %s\n"+
 			"- Resuelto por: %s\n"+
 			"- Tiempo de resolución: %s\n"+
 			"- Fecha y hora de resolución: %s\n"+
 			"%s\n"+
 			"Si el problema persiste, podés reabrirlo respondiendo en el sistema: %s\n",
-		data.ShortCode, data.TicketID, topic, data.ResolverName, data.ResolutionTime, data.ResolvedAt, resolutionBlock, data.PortalURL,
+		data.ShortCode, topic, data.ResolverName, data.ResolutionTime, data.ResolvedAt, resolutionBlock, data.PortalURL,
 	)
 	return subject, htmlBody, textBody, nil
 }
@@ -419,17 +419,16 @@ func renderAgentPendingReplyEmail(data AgentPendingReplyEmailData) (subject, htm
 
 	textBody = fmt.Sprintf(
 		"%s\n\n"+
-			"- Número de ticket: %s (%s)\n"+
+			"- Número de ticket: %s\n"+
 			"- Asunto: %s\n"+
 			"- Usuario: %s\n"+
 			"- Recibido: %s\n\n"+
 			"Último mensaje:\n%s\n%s\n"+
 			"Responder desde el sistema: %s\n",
-		intro, data.ShortCode, data.TicketID, data.Title, data.UserName, data.SentAt, data.MessageContent, attNote, data.PortalURL,
+		intro, data.ShortCode, data.Title, data.UserName, data.SentAt, data.MessageContent, attNote, data.PortalURL,
 	)
 	return subject, htmlBody, textBody, nil
 }
-
 
 type VerificationCodeEmailData struct {
 	UserName       string
@@ -481,6 +480,91 @@ func renderVerificationCodeEmail(data VerificationCodeEmailData) (subject, htmlB
 			"Este código vence en %d minutos.\n"+
 			"Si no solicitaste esta verificación, podés ignorar este mensaje.\n",
 		data.UserName, data.Code, data.ExpiresMinutes,
+	)
+	return subject, htmlBody, textBody, nil
+}
+
+type NewTicketForAgentEmailData struct {
+	TicketID         string
+	ShortCode        string
+	Title            string
+	Description      string
+	Institution      string
+	Priority         string
+	TagsText         string
+	UserName         string
+	AttachmentsCount int
+	CreatedAt        string
+	PortalURL        string
+}
+
+var newTicketAgentBodyTmpl = template.Must(template.New("new_ticket_agent").Parse(`
+<p style="margin:0 0 16px 0;font-size:15px;line-height:1.6;">
+  Ingresó un nuevo ticket de soporte <strong>{{.ShortCode}}</strong> disponible para tomar y atender.
+</p>
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:16px;margin-bottom:16px;">
+  <tr><td style="padding:3px 0;font-size:13px;color:#64748b;">Número de ticket: <strong style="color:#0f172a;">{{.ShortCode}}</strong></td></tr>
+  <tr><td style="padding:3px 0;font-size:13px;color:#64748b;">Asunto: <strong style="color:#0f172a;">{{.Title}}</strong></td></tr>
+  <tr><td style="padding:3px 0;font-size:13px;color:#64748b;">Usuario: <strong style="color:#0f172a;">{{.UserName}}</strong></td></tr>
+  {{if .Institution}}
+  <tr><td style="padding:3px 0;font-size:13px;color:#64748b;">Institución: <strong style="color:#0f172a;">{{.Institution}}</strong></td></tr>
+  {{end}}
+  <tr><td style="padding:3px 0;font-size:13px;color:#64748b;">Prioridad: <strong style="color:#0f766e;">{{.Priority}}</strong></td></tr>
+  {{if .TagsText}}
+  <tr><td style="padding:3px 0;font-size:13px;color:#64748b;">Etiquetas: <strong style="color:#0f172a;">{{.TagsText}}</strong></td></tr>
+  {{end}}
+  <tr><td style="padding:3px 0;font-size:13px;color:#64748b;">Creado: <strong style="color:#0f172a;">{{.CreatedAt}}</strong></td></tr>
+</table>
+<div style="background-color:#f0fdfa;border-left:4px solid #0f766e;border-radius:6px;padding:14px 16px;">
+  <p style="margin:0 0 6px 0;font-size:12px;font-weight:700;text-transform:uppercase;color:#0f766e;">Descripción del incidente</p>
+  <p style="margin:0;font-size:14px;line-height:1.6;color:#0f172a;white-space:pre-line;">{{.Description}}</p>
+  {{if gt .AttachmentsCount 0}}
+  <p style="margin:8px 0 0 0;font-size:12px;color:#0f766e;font-weight:600;">
+    Incluye {{.AttachmentsCount}} archivo(s) adjunto(s) disponibles en el sistema.
+  </p>
+  {{end}}
+</div>
+<p style="margin:16px 0 0 0;font-size:14px;line-height:1.6;color:#334155;">
+  Ingresá al panel de soporte para tomar este ticket y responder al usuario.
+</p>`))
+
+func renderNewTicketForAgentEmail(data NewTicketForAgentEmailData) (subject, htmlBody, textBody string, err error) {
+	if strings.TrimSpace(data.Priority) == "" {
+		data.Priority = "Media"
+	}
+	if strings.TrimSpace(data.UserName) == "" {
+		data.UserName = "Usuario HSI"
+	}
+
+	subject = fmt.Sprintf("[Soporte HSI] Nuevo ticket %s (%s): %s", data.ShortCode, data.Priority, data.Title)
+	data.Description = truncateEmailSnippet(data.Description, data.AttachmentsCount)
+
+	var bodyBuf bytes.Buffer
+	if err = newTicketAgentBodyTmpl.Execute(&bodyBuf, data); err != nil {
+		return "", "", "", err
+	}
+	htmlBody, err = wrapEmailLayout("Nuevo ticket de soporte", data.PortalURL, bodyBuf.String())
+	if err != nil {
+		return "", "", "", err
+	}
+
+	attNote := ""
+	if data.AttachmentsCount > 0 {
+		attNote = fmt.Sprintf("\n(Incluye %d archivo(s) adjunto(s))\n", data.AttachmentsCount)
+	}
+
+	textBody = fmt.Sprintf(
+		"Nuevo ticket de soporte disponible para atención\n\n"+
+			"- Número de ticket: %s\n"+
+			"- Asunto: %s\n"+
+			"- Usuario: %s\n"+
+			"- Institución: %s\n"+
+			"- Prioridad: %s\n"+
+			"- Etiquetas: %s\n"+
+			"- Creado: %s\n\n"+
+			"Descripción:\n%s\n%s\n"+
+			"Ingresar al panel de soporte: %s\n",
+		data.ShortCode, data.Title, data.UserName, data.Institution, data.Priority, data.TagsText, data.CreatedAt, data.Description, attNote, data.PortalURL,
 	)
 	return subject, htmlBody, textBody, nil
 }

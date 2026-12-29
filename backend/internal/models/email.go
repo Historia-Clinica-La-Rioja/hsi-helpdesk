@@ -7,6 +7,7 @@ import (
 )
 
 const (
+	EmailEventNewTicketAgent    = "new_ticket_agent"
 	EmailEventTicketAssigned    = "ticket_assigned"
 	EmailEventTicketTransferred = "ticket_transferred"
 	EmailEventTicketResolved    = "ticket_resolved"
