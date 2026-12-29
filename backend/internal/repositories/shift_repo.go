@@ -24,10 +24,15 @@ type ShiftRepository interface {
 	EnsureIndexes(ctx context.Context)
 	FindShifts(filter models.ShiftFilter) ([]models.DBShift, error)
 	FindShiftByID(id primitive.ObjectID) (*models.DBShift, error)
+	FindShiftsByRecurrenceGroup(groupID string, fromDate string) ([]models.DBShift, error)
 	FindOverlappingShift(agentID primitive.ObjectID, date, startTime, endTime string, excludeID *primitive.ObjectID) (*models.DBShift, error)
+	FindOverlappingShiftsForDates(agentID primitive.ObjectID, dates []string, startTime, endTime string, excludeIDs []primitive.ObjectID) ([]models.DBShift, error)
 	CreateShift(shift *models.DBShift) (*models.DBShift, error)
+	CreateShifts(shifts []models.DBShift) ([]models.DBShift, error)
 	UpdateShift(id primitive.ObjectID, setFields bson.M) (*models.DBShift, error)
+	UpdateShiftsByIDs(ids []primitive.ObjectID, setFields bson.M) (int64, error)
 	DeleteShift(id primitive.ObjectID) error
+	DeleteShiftsByIDs(ids []primitive.ObjectID) (int64, error)
 	GetActiveAgents() ([]models.User, error)
 	FindAgentByID(id primitive.ObjectID) (*models.User, error)
 	GetTags() ([]models.DBTag, error)
@@ -62,6 +67,7 @@ func (r *shiftRepository) EnsureIndexes(ctx context.Context) {
 		{Keys: bson.D{{Key: "date", Value: 1}, {Key: "start_time", Value: 1}}},
 		{Keys: bson.D{{Key: "agent_id", Value: 1}, {Key: "date", Value: 1}, {Key: "start_time", Value: 1}}},
 		{Keys: bson.D{{Key: "specialty", Value: 1}, {Key: "date", Value: 1}}},
+		{Keys: bson.D{{Key: "recurrence_group_id", Value: 1}, {Key: "date", Value: 1}}},
 	}
 	if _, err := r.shiftsCol.Indexes().CreateMany(idxCtx, indexes); err != nil {
 		log.Printf("Error creando índices en Shifts: %v", err)
@@ -119,6 +125,36 @@ func (r *shiftRepository) FindShiftByID(id primitive.ObjectID) (*models.DBShift,
 	return &shift, nil
 }
 
+func (r *shiftRepository) FindShiftsByRecurrenceGroup(groupID string, fromDate string) ([]models.DBShift, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), ownerQueryTimeout)
+	defer cancel()
+
+	if strings.TrimSpace(groupID) == "" {
+		return []models.DBShift{}, nil
+	}
+
+	query := bson.M{"recurrence_group_id": groupID}
+	if strings.TrimSpace(fromDate) != "" {
+		query["date"] = bson.M{"$gte": fromDate}
+	}
+
+	opts := options.Find().SetSort(bson.D{
+		{Key: "date", Value: 1},
+		{Key: "start_time", Value: 1},
+	})
+	cur, err := r.shiftsCol.Find(ctx, query, opts)
+	if err != nil {
+		return nil, err
+	}
+	defer cur.Close(ctx)
+
+	var shifts []models.DBShift
+	if err := cur.All(ctx, &shifts); err != nil {
+		return nil, err
+	}
+	return shifts, nil
+}
+
 func (r *shiftRepository) FindOverlappingShift(agentID primitive.ObjectID, date, startTime, endTime string, excludeID *primitive.ObjectID) (*models.DBShift, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), defaultTimeout)
 	defer cancel()
@@ -145,6 +181,41 @@ func (r *shiftRepository) FindOverlappingShift(agentID primitive.ObjectID, date,
 	return &existing, nil
 }
 
+func (r *shiftRepository) FindOverlappingShiftsForDates(agentID primitive.ObjectID, dates []string, startTime, endTime string, excludeIDs []primitive.ObjectID) ([]models.DBShift, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), ownerQueryTimeout)
+	defer cancel()
+
+	if len(dates) == 0 {
+		return []models.DBShift{}, nil
+	}
+
+	query := bson.M{
+		"agent_id":   agentID,
+		"date":       bson.M{"$in": dates},
+		"start_time": bson.M{"$lt": endTime},
+		"end_time":   bson.M{"$gt": startTime},
+	}
+	if len(excludeIDs) > 0 {
+		query["_id"] = bson.M{"$nin": excludeIDs}
+	}
+
+	opts := options.Find().SetSort(bson.D{
+		{Key: "date", Value: 1},
+		{Key: "start_time", Value: 1},
+	})
+	cur, err := r.shiftsCol.Find(ctx, query, opts)
+	if err != nil {
+		return nil, err
+	}
+	defer cur.Close(ctx)
+
+	var conflicts []models.DBShift
+	if err := cur.All(ctx, &conflicts); err != nil {
+		return nil, err
+	}
+	return conflicts, nil
+}
+
 func (r *shiftRepository) CreateShift(shift *models.DBShift) (*models.DBShift, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), defaultTimeout)
 	defer cancel()
@@ -162,6 +233,34 @@ func (r *shiftRepository) CreateShift(shift *models.DBShift) (*models.DBShift, e
 	return shift, nil
 }
 
+func (r *shiftRepository) CreateShifts(shifts []models.DBShift) ([]models.DBShift, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), ownerQueryTimeout)
+	defer cancel()
+
+	if len(shifts) == 0 {
+		return []models.DBShift{}, nil
+	}
+
+	now := time.Now().UTC()
+	docs := make([]interface{}, 0, len(shifts))
+	created := make([]models.DBShift, len(shifts))
+	for i := range shifts {
+		sh := shifts[i]
+		if sh.ID.IsZero() {
+			sh.ID = primitive.NewObjectID()
+		}
+		sh.CreatedAt = now
+		sh.UpdatedAt = now
+		created[i] = sh
+		docs = append(docs, sh)
+	}
+
+	if _, err := r.shiftsCol.InsertMany(ctx, docs); err != nil {
+		return nil, err
+	}
+	return created, nil
+}
+
 func (r *shiftRepository) UpdateShift(id primitive.ObjectID, setFields bson.M) (*models.DBShift, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), defaultTimeout)
 	defer cancel()
@@ -176,6 +275,21 @@ func (r *shiftRepository) UpdateShift(id primitive.ObjectID, setFields bson.M) (
 	return &updated, nil
 }
 
+func (r *shiftRepository) UpdateShiftsByIDs(ids []primitive.ObjectID, setFields bson.M) (int64, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), ownerQueryTimeout)
+	defer cancel()
+
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	setFields["updated_at"] = time.Now().UTC()
+	res, err := r.shiftsCol.UpdateMany(ctx, bson.M{"_id": bson.M{"$in": ids}}, bson.M{"$set": setFields})
+	if err != nil {
+		return 0, err
+	}
+	return res.ModifiedCount, nil
+}
+
 func (r *shiftRepository) DeleteShift(id primitive.ObjectID) error {
 	ctx, cancel := context.WithTimeout(context.Background(), defaultTimeout)
 	defer cancel()
@@ -188,6 +302,20 @@ func (r *shiftRepository) DeleteShift(id primitive.ObjectID) error {
 		return mongo.ErrNoDocuments
 	}
 	return nil
+}
+
+func (r *shiftRepository) DeleteShiftsByIDs(ids []primitive.ObjectID) (int64, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), ownerQueryTimeout)
+	defer cancel()
+
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	res, err := r.shiftsCol.DeleteMany(ctx, bson.M{"_id": bson.M{"$in": ids}})
+	if err != nil {
+		return 0, err
+	}
+	return res.DeletedCount, nil
 }
 
 func (r *shiftRepository) GetActiveAgents() ([]models.User, error) {

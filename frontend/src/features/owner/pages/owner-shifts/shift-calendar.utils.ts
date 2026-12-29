@@ -1,4 +1,4 @@
-import { ShiftItem } from '../../../../core/services/shift.service';
+import { ShiftItem, ShiftRecurrenceRule } from '../../../../core/services/shift.service';
 
 export type CalendarViewMode = 'day' | 'week' | 'month';
 
@@ -312,4 +312,229 @@ export function formatRelativeActionTime(iso: string | null | undefined): string
 export function getAgentInitial(name: string): string {
   const clean = (name || '').trim();
   return clean ? clean[0].toUpperCase() : 'A';
+}
+
+export interface WeekdayOption {
+  value: number; // 0=Dom .. 6=Sáb
+  letter: string;
+  short: string;
+  full: string;
+}
+
+export const RECURRENCE_WEEKDAYS: WeekdayOption[] = [
+  { value: 1, letter: 'L', short: 'lun', full: 'lunes' },
+  { value: 2, letter: 'M', short: 'mar', full: 'martes' },
+  { value: 3, letter: 'X', short: 'mié', full: 'miércoles' },
+  { value: 4, letter: 'J', short: 'jue', full: 'jueves' },
+  { value: 5, letter: 'V', short: 'vie', full: 'viernes' },
+  { value: 6, letter: 'S', short: 'sáb', full: 'sábado' },
+  { value: 0, letter: 'D', short: 'dom', full: 'domingo' }
+];
+
+export const MAX_RECURRENCE_OCCURRENCES = 180;
+export const MAX_RECURRENCE_HORIZON_DAYS = 366;
+
+export function addDaysToDateStr(dateStr: string, days: number): string {
+  if (!dateStr || !dateStr.includes('-')) return '';
+  const d = parseDateStr(dateStr);
+  d.setDate(d.getDate() + days);
+  return toDateStr(d);
+}
+
+export function getWeekdayInfo(dateStr: string): WeekdayOption {
+  const d = parseDateStr(dateStr || toDateStr(new Date()));
+  const wd = d.getDay();
+  return RECURRENCE_WEEKDAYS.find(item => item.value === wd) || RECURRENCE_WEEKDAYS[0];
+}
+
+export function getDayOfMonth(dateStr: string): number {
+  if (!dateStr || !dateStr.includes('-')) return new Date().getDate();
+  return parseDateStr(dateStr).getDate();
+}
+
+export function sortWeekdaysMondayFirst(days: number[]): number[] {
+  const unique = Array.from(new Set(days.filter(d => d >= 0 && d <= 6)));
+  const rank = (d: number) => (d === 0 ? 7 : d);
+  return unique.sort((a, b) => rank(a) - rank(b));
+}
+
+export interface RecurrencePreviewResult {
+  dates: string[];
+  error: string | null;
+}
+
+export function computeRecurrencePreview(
+  startDateStr: string,
+  rule: ShiftRecurrenceRule | null | undefined
+): RecurrencePreviewResult {
+  if (!startDateStr || !/^\d{4}-\d{2}-\d{2}$/.test(startDateStr)) {
+    return { dates: [], error: 'Seleccioná una fecha de inicio válida.' };
+  }
+  if (!rule || rule.frequency === 'none') {
+    return { dates: [startDateStr], error: null };
+  }
+
+  const startDate = parseDateStr(startDateStr);
+  const interval = Math.max(1, Math.floor(Number(rule.interval) || 1));
+  if (interval > 12) {
+    return { dates: [], error: 'El intervalo de repetición no puede superar 12.' };
+  }
+
+  let untilDate: Date | null = null;
+  const count = Math.floor(Number(rule.count) || 0);
+
+  if (rule.endType === 'until') {
+    if (!rule.untilDate || !/^\d{4}-\d{2}-\d{2}$/.test(rule.untilDate)) {
+      return { dates: [], error: 'Seleccioná una fecha de finalización válida.' };
+    }
+    untilDate = parseDateStr(rule.untilDate);
+    if (untilDate.getTime() < startDate.getTime()) {
+      return {
+        dates: [],
+        error: 'La fecha de finalización debe ser igual o posterior a la fecha de inicio.'
+      };
+    }
+    const maxUntil = new Date(startDate);
+    maxUntil.setDate(maxUntil.getDate() + MAX_RECURRENCE_HORIZON_DAYS);
+    if (untilDate.getTime() > maxUntil.getTime()) {
+      return {
+        dates: [],
+        error: 'La recurrencia no puede superar 1 año desde la fecha de inicio.'
+      };
+    }
+  } else {
+    if (count < 1 || count > MAX_RECURRENCE_OCCURRENCES) {
+      return {
+        dates: [],
+        error: `La cantidad de turnos debe estar entre 1 y ${MAX_RECURRENCE_OCCURRENCES}.`
+      };
+    }
+  }
+
+  const dates: string[] = [];
+  const pushDate = (d: Date): string | null => {
+    if (dates.length >= MAX_RECURRENCE_OCCURRENCES) {
+      return `No se pueden programar más de ${MAX_RECURRENCE_OCCURRENCES} turnos recurrentes a la vez.`;
+    }
+    dates.push(toDateStr(d));
+    return null;
+  };
+
+  if (rule.frequency === 'daily') {
+    for (let k = 0; k <= MAX_RECURRENCE_HORIZON_DAYS; k++) {
+      const d = new Date(startDate);
+      d.setDate(startDate.getDate() + k * interval);
+      if (untilDate && d.getTime() > untilDate.getTime()) break;
+      const err = pushDate(d);
+      if (err) return { dates: [], error: err };
+      if (rule.endType === 'count' && dates.length >= count) break;
+    }
+  } else if (rule.frequency === 'weekdays') {
+    for (let k = 0; k <= MAX_RECURRENCE_HORIZON_DAYS * 2; k++) {
+      const d = new Date(startDate);
+      d.setDate(startDate.getDate() + k);
+      if (untilDate && d.getTime() > untilDate.getTime()) break;
+      const wd = d.getDay();
+      if (wd >= 1 && wd <= 5) {
+        const err = pushDate(d);
+        if (err) return { dates: [], error: err };
+        if (rule.endType === 'count' && dates.length >= count) break;
+      }
+    }
+  } else if (rule.frequency === 'weekly') {
+    const days = sortWeekdaysMondayFirst(
+      rule.daysOfWeek && rule.daysOfWeek.length > 0 ? rule.daysOfWeek : [startDate.getDay()]
+    );
+    const daySet = new Set(days);
+    const monday = getMondayOfWeek(startDate);
+
+    for (let w = 0; w < 520; w += interval) {
+      const weekStart = new Date(monday);
+      weekStart.setDate(monday.getDate() + w * 7);
+      if (untilDate && weekStart.getTime() > untilDate.getTime()) break;
+
+      let stop = false;
+      for (let dayOffset = 0; dayOffset < 7; dayOffset++) {
+        const d = new Date(weekStart);
+        d.setDate(weekStart.getDate() + dayOffset);
+        if (d.getTime() < startDate.getTime()) continue;
+        if (untilDate && d.getTime() > untilDate.getTime()) {
+          stop = true;
+          break;
+        }
+        if (daySet.has(d.getDay())) {
+          const err = pushDate(d);
+          if (err) return { dates: [], error: err };
+          if (rule.endType === 'count' && dates.length >= count) {
+            stop = true;
+            break;
+          }
+        }
+      }
+      if (stop) break;
+    }
+  } else if (rule.frequency === 'monthly') {
+    const startY = startDate.getFullYear();
+    const startM = startDate.getMonth();
+    const targetDay = startDate.getDate();
+
+    for (let k = 0; k <= MAX_RECURRENCE_OCCURRENCES; k++) {
+      const totalMonths = startM + k * interval;
+      const y = startY + Math.floor(totalMonths / 12);
+      const m = totalMonths % 12;
+      const lastDay = new Date(y, m + 1, 0).getDate();
+      const d = new Date(y, m, Math.min(targetDay, lastDay));
+      if (untilDate && d.getTime() > untilDate.getTime()) break;
+      const err = pushDate(d);
+      if (err) return { dates: [], error: err };
+      if (rule.endType === 'count' && dates.length >= count) break;
+    }
+  }
+
+  if (dates.length === 0) {
+    return { dates: [], error: 'La configuración de recurrencia no generó ninguna fecha válida.' };
+  }
+
+  return { dates, error: null };
+}
+
+export function formatRecurrenceRuleSummary(
+  rule: ShiftRecurrenceRule | null | undefined,
+  fallbackDate?: string
+): string {
+  if (!rule || rule.frequency === 'none') return 'No se repite';
+
+  const interval = Math.max(1, Number(rule.interval) || 1);
+  let base = '';
+
+  if (rule.frequency === 'daily') {
+    base = interval === 1 ? 'Todos los días' : `Cada ${interval} días`;
+  } else if (rule.frequency === 'weekdays') {
+    base = 'Todos los días hábiles (lun a vie)';
+  } else if (rule.frequency === 'weekly') {
+    const days = sortWeekdaysMondayFirst(
+      rule.daysOfWeek && rule.daysOfWeek.length > 0
+        ? rule.daysOfWeek
+        : fallbackDate
+          ? [parseDateStr(fallbackDate).getDay()]
+          : []
+    );
+    const dayLabels = days
+      .map(d => RECURRENCE_WEEKDAYS.find(w => w.value === d)?.short)
+      .filter((v): v is string => !!v);
+    const prefix = interval === 1 ? 'Cada semana' : `Cada ${interval} semanas`;
+    base = dayLabels.length > 0 ? `${prefix} (${dayLabels.join(', ')})` : prefix;
+  } else if (rule.frequency === 'monthly') {
+    const dayNum = fallbackDate ? getDayOfMonth(fallbackDate) : null;
+    const prefix = interval === 1 ? 'Todos los meses' : `Cada ${interval} meses`;
+    base = dayNum ? `${prefix} el día ${dayNum}` : prefix;
+  }
+
+  if (rule.endType === 'until' && rule.untilDate) {
+    return `${base} · hasta ${formatDisplayDateDDMMYYYY(rule.untilDate)}`;
+  }
+  if (rule.endType === 'count' && rule.count) {
+    return `${base} · ${rule.count} ${rule.count === 1 ? 'turno' : 'turnos'}`;
+  }
+  return base;
 }

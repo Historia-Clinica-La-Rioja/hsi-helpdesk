@@ -4,33 +4,52 @@ import { FormsModule } from '@angular/forms';
 import { ActivatedRoute } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { interval } from 'rxjs';
+import { AuthService } from '../../../../core/services/auth.service';
 import {
   CreateShiftPayload,
   ShiftAgentOption,
+  ShiftAlertType,
   ShiftItem,
   ShiftKPIs,
-  ShiftService
+  ShiftRecurrenceEndType,
+  ShiftRecurrenceFrequency,
+  ShiftRecurrenceRule,
+  ShiftRecurrenceScope,
+  ShiftService,
+  UpdateShiftPayload
 } from '../../../../core/services/shift.service';
 import {
   CalendarViewMode,
+  MAX_RECURRENCE_OCCURRENCES,
   MONTH_WEEKDAY_HEADERS,
   PositionedShift,
+  RECURRENCE_WEEKDAYS,
   TIME_OPTIONS,
+  addDaysToDateStr,
   buildDayColumn,
   buildMonthCells,
   buildWeekColumns,
   calculateDurationHours,
   computeDayShiftLayout,
   computeHourBounds,
+  computeRecurrencePreview,
   formatDisplayDateDDMMYYYY,
   formatDurationHours,
+  formatRecurrenceRuleSummary,
   formatRelativeActionTime,
   getAgentInitial,
   getDateRangeLabel,
+  getDayOfMonth,
   getViewRange,
+  getWeekdayInfo,
   parseDateStr,
+  sortWeekdaysMondayFirst,
   toDateStr
 } from './shift-calendar.utils';
+
+type RecurrencePreset = 'none' | 'daily' | 'weekdays' | 'weekly' | 'monthly' | 'custom';
+type DrawerMode = 'create' | 'detail' | 'alerts' | null;
+type AlertFilterMode = 'all' | ShiftAlertType;
 
 interface ShiftFormModel {
   agentId: string;
@@ -38,9 +57,14 @@ interface ShiftFormModel {
   startTime: string;
   endTime: string;
   specialty: string;
-  isRecurring: boolean;
+  recurrencePreset: RecurrencePreset;
+  recurrenceFrequency: Exclude<ShiftRecurrenceFrequency, 'none'>;
+  recurrenceInterval: number;
+  recurrenceDaysOfWeek: number[];
+  recurrenceEndType: ShiftRecurrenceEndType;
+  recurrenceUntilDate: string;
+  recurrenceCount: number;
   internalNotes: string;
-  notifyOnStart: boolean;
 }
 
 @Component({
@@ -52,6 +76,7 @@ interface ShiftFormModel {
 })
 export class OwnerShiftsComponent implements OnInit {
   private readonly shiftService = inject(ShiftService);
+  private readonly authService = inject(AuthService);
   private readonly destroyRef = inject(DestroyRef);
   private readonly route = inject(ActivatedRoute);
 
@@ -59,10 +84,19 @@ export class OwnerShiftsComponent implements OnInit {
   readonly HOUR_HEIGHT_PX = 64;
   readonly MONTH_WEEKDAY_HEADERS = MONTH_WEEKDAY_HEADERS;
   readonly TIME_OPTIONS = TIME_OPTIONS;
+  readonly RECURRENCE_WEEKDAYS = RECURRENCE_WEEKDAYS;
+  readonly MAX_RECURRENCE_OCCURRENCES = MAX_RECURRENCE_OCCURRENCES;
   readonly formatDisplayDateDDMMYYYY = formatDisplayDateDDMMYYYY;
   readonly formatDurationHours = formatDurationHours;
   readonly formatRelativeActionTime = formatRelativeActionTime;
+  readonly formatRecurrenceRuleSummary = formatRecurrenceRuleSummary;
   readonly getAgentInitial = getAgentInitial;
+  readonly getWeekdayInfo = getWeekdayInfo;
+  readonly getDayOfMonth = getDayOfMonth;
+
+  // Rol e identidad del usuario autenticado (triage de alertas)
+  currentUserId = computed(() => this.authService.currentUser()?.id || '');
+  isOwner = computed(() => (this.authService.currentUser()?.role || '').toLowerCase() === 'owner');
 
   // Estado del calendario
   viewMode = signal<CalendarViewMode>('week');
@@ -93,9 +127,12 @@ export class OwnerShiftsComponent implements OnInit {
   deleting = signal(false);
   errorMessage = signal<string | null>(null);
   drawerError = signal<string | null>(null);
-  drawerMode = signal<'create' | 'detail' | null>(null);
+  drawerMode = signal<DrawerMode>(null);
   selectedShift = signal<ShiftItem | null>(null);
   confirmDeleteOpen = signal(false);
+  editScope = signal<ShiftRecurrenceScope>('single');
+  deleteScope = signal<ShiftRecurrenceScope>('single');
+  alertFilter = signal<AlertFilterMode>('all');
 
   // Toast temporal
   feedbackToast = signal<string | null>(null);
@@ -110,6 +147,51 @@ export class OwnerShiftsComponent implements OnInit {
   todayStr = computed(() => toDateStr(this.nowTick()));
   dateRangeLabel = computed(() => getDateRangeLabel(this.viewMode(), this.anchorDate()));
   selectedShiftId = computed(() => (this.drawerMode() === 'detail' ? this.selectedShift()?.id ?? null : null));
+
+  // Turnos con alertas visibles según rol (Owner: todos; Agente: solo propios)
+  alertedShifts = computed(() => {
+    const items = this.shifts()
+      .map(shift => ({
+        shift,
+        alerts: this.getVisibleAlerts(shift)
+      }))
+      .filter(entry => entry.alerts.length > 0);
+
+    // Priorización triage: primero turnos con ambas alertas, luego HIGH_LOAD, luego LOW_RESOLUTION
+    const severityScore = (alerts: ShiftAlertType[]): number => {
+      let score = 0;
+      if (alerts.includes('HIGH_LOAD')) score += 2;
+      if (alerts.includes('LOW_RESOLUTION')) score += 1;
+      return score;
+    };
+
+    return items.sort((a, b) => {
+      const diff = severityScore(b.alerts) - severityScore(a.alerts);
+      if (diff !== 0) return diff;
+      const dateCmp = a.shift.date.localeCompare(b.shift.date);
+      if (dateCmp !== 0) return dateCmp;
+      return a.shift.startTime.localeCompare(b.shift.startTime);
+    });
+  });
+
+  filteredAlertedShifts = computed(() => {
+    const filter = this.alertFilter();
+    const list = this.alertedShifts();
+    if (filter === 'all') return list;
+    return list.filter(item => item.alerts.includes(filter));
+  });
+
+  highLoadAlertCount = computed(
+    () => this.alertedShifts().filter(item => item.alerts.includes('HIGH_LOAD')).length
+  );
+
+  lowResolutionAlertCount = computed(
+    () => this.alertedShifts().filter(item => item.alerts.includes('LOW_RESOLUTION')).length
+  );
+
+  visibleActiveAlertsCount = computed(() =>
+    this.alertedShifts().reduce((acc, item) => acc + item.alerts.length, 0)
+  );
 
   filteredAgentsList = computed(() => {
     const q = this.agentSearch().toLowerCase().trim();
@@ -195,6 +277,24 @@ export class OwnerShiftsComponent implements OnInit {
     calculateDurationHours(this.editForm().startTime, this.editForm().endTime)
   );
 
+  createRecurrencePreview = computed(() => {
+    const form = this.createForm();
+    const rule = this.buildRecurrenceRuleFromForm(form);
+    return computeRecurrencePreview(form.date, rule);
+  });
+
+  editRecurrencePreview = computed(() => {
+    const form = this.editForm();
+    const rule = this.buildRecurrenceRuleFromForm(form);
+    return computeRecurrencePreview(form.date, rule);
+  });
+
+  canEditRecurrenceInDetail = computed(() => {
+    const sh = this.selectedShift();
+    if (!sh) return false;
+    return !sh.recurrenceGroupId || this.editScope() !== 'single';
+  });
+
   ngOnInit(): void {
     this.loadShifts();
 
@@ -205,6 +305,34 @@ export class OwnerShiftsComponent implements OnInit {
         this.nowTick.set(new Date());
         this.loadShifts(true);
       });
+  }
+
+  canViewShiftAlerts(shift: ShiftItem): boolean {
+    if (this.isOwner()) return true;
+    const myId = this.currentUserId();
+    return !!myId && shift.agentId === myId;
+  }
+
+  getVisibleAlerts(shift: ShiftItem): ShiftAlertType[] {
+    if (!this.canViewShiftAlerts(shift)) return [];
+    return shift.alerts || [];
+  }
+
+  getResolutionPct(shift: ShiftItem): number {
+    if (!shift.metrics || shift.metrics.taken <= 0) return 0;
+    return Math.round((shift.metrics.resolved / shift.metrics.taken) * 100);
+  }
+
+  toggleAlertsDrawer(): void {
+    if (this.drawerMode() === 'alerts') {
+      this.closeDrawer();
+      return;
+    }
+    this.drawerError.set(null);
+    this.confirmDeleteOpen.set(false);
+    this.selectedShift.set(null);
+    this.alertFilter.set('all');
+    this.drawerMode.set('alerts');
   }
 
   setViewMode(mode: CalendarViewMode): void {
@@ -338,16 +466,7 @@ export class OwnerShiftsComponent implements OnInit {
           ? 'Sistemas'
           : this.specialties()[0] || 'Sistemas';
 
-    this.createForm.set({
-      agentId: '',
-      date: defaultDate,
-      startTime: '08:00',
-      endTime: '14:00',
-      specialty: defaultSpec,
-      isRecurring: false,
-      internalNotes: '',
-      notifyOnStart: true
-    });
+    this.createForm.set(this.buildEmptyCreateForm(defaultDate, defaultSpec));
     this.drawerMode.set('create');
   }
 
@@ -355,6 +474,8 @@ export class OwnerShiftsComponent implements OnInit {
     event?.stopPropagation();
     this.drawerError.set(null);
     this.confirmDeleteOpen.set(false);
+    this.editScope.set('single');
+    this.deleteScope.set('single');
     this.selectedShift.set(shift);
     this.syncEditFormFromShift(shift);
     this.drawerMode.set('detail');
@@ -402,6 +523,108 @@ export class OwnerShiftsComponent implements OnInit {
     this.patchCreateForm(patch);
   }
 
+  onFormDateChange(mode: 'create' | 'edit', newDate: string): void {
+    const target = mode === 'create' ? this.createForm : this.editForm;
+    target.update(curr => {
+      const next: ShiftFormModel = { ...curr, date: newDate };
+      if (newDate && /^\d{4}-\d{2}-\d{2}$/.test(newDate)) {
+        const wd = parseDateStr(newDate).getDay();
+        if (curr.recurrencePreset === 'weekly' || curr.recurrencePreset === 'none') {
+          next.recurrenceDaysOfWeek = [wd];
+        }
+        if (!curr.recurrenceUntilDate || curr.recurrenceUntilDate < newDate) {
+          next.recurrenceUntilDate = addDaysToDateStr(newDate, 28);
+        }
+      }
+      return next;
+    });
+  }
+
+  onRecurrencePresetChange(mode: 'create' | 'edit', preset: RecurrencePreset): void {
+    const target = mode === 'create' ? this.createForm : this.editForm;
+    target.update(curr => {
+      const wd = parseDateStr(curr.date || toDateStr(new Date())).getDay();
+      const until =
+        curr.recurrenceUntilDate && curr.recurrenceUntilDate >= curr.date
+          ? curr.recurrenceUntilDate
+          : addDaysToDateStr(curr.date || toDateStr(new Date()), 28);
+
+      switch (preset) {
+        case 'none':
+          return { ...curr, recurrencePreset: 'none' };
+        case 'daily':
+          return {
+            ...curr,
+            recurrencePreset: 'daily',
+            recurrenceFrequency: 'daily',
+            recurrenceInterval: 1,
+            recurrenceUntilDate: until
+          };
+        case 'weekdays':
+          return {
+            ...curr,
+            recurrencePreset: 'weekdays',
+            recurrenceFrequency: 'weekdays',
+            recurrenceInterval: 1,
+            recurrenceDaysOfWeek: [1, 2, 3, 4, 5],
+            recurrenceUntilDate: until
+          };
+        case 'weekly':
+          return {
+            ...curr,
+            recurrencePreset: 'weekly',
+            recurrenceFrequency: 'weekly',
+            recurrenceInterval: 1,
+            recurrenceDaysOfWeek: [wd],
+            recurrenceUntilDate: until
+          };
+        case 'monthly':
+          return {
+            ...curr,
+            recurrencePreset: 'monthly',
+            recurrenceFrequency: 'monthly',
+            recurrenceInterval: 1,
+            recurrenceUntilDate: until
+          };
+        case 'custom': {
+          const nextFreq =
+            curr.recurrenceFrequency === 'weekdays' ? 'weekly' : curr.recurrenceFrequency || 'weekly';
+          const nextDays =
+            curr.recurrenceDaysOfWeek.length > 0 ? curr.recurrenceDaysOfWeek : [wd];
+          return {
+            ...curr,
+            recurrencePreset: 'custom',
+            recurrenceFrequency: nextFreq,
+            recurrenceInterval: Math.max(1, curr.recurrenceInterval || 1),
+            recurrenceDaysOfWeek: sortWeekdaysMondayFirst(nextDays),
+            recurrenceUntilDate: until
+          };
+        }
+      }
+    });
+  }
+
+  toggleRecurrenceWeekday(mode: 'create' | 'edit', dayValue: number): void {
+    const target = mode === 'create' ? this.createForm : this.editForm;
+    target.update(curr => {
+      const currentDays = new Set(curr.recurrenceDaysOfWeek);
+      if (currentDays.has(dayValue)) {
+        if (currentDays.size === 1) return curr; // Siempre conservar al menos un día
+        currentDays.delete(dayValue);
+      } else {
+        currentDays.add(dayValue);
+      }
+      return {
+        ...curr,
+        recurrenceDaysOfWeek: sortWeekdaysMondayFirst(Array.from(currentDays))
+      };
+    });
+  }
+
+  isWeekdayChecked(form: ShiftFormModel, dayValue: number): boolean {
+    return form.recurrenceDaysOfWeek.includes(dayValue);
+  }
+
   patchCreateForm(patch: Partial<ShiftFormModel>): void {
     this.createForm.update(curr => ({ ...curr, ...patch }));
   }
@@ -425,15 +648,22 @@ export class OwnerShiftsComponent implements OnInit {
       return;
     }
 
+    const recurrenceRule = this.buildRecurrenceRuleFromForm(form);
+    const preview = computeRecurrencePreview(form.date, recurrenceRule);
+    if (preview.error) {
+      this.drawerError.set(preview.error);
+      return;
+    }
+
     const payload: CreateShiftPayload = {
       agentId: form.agentId,
       date: form.date,
       startTime: form.startTime,
       endTime: form.endTime,
       specialty: form.specialty,
-      isRecurring: form.isRecurring,
-      internalNotes: form.internalNotes.trim(),
-      notifyOnStart: form.notifyOnStart
+      isRecurring: recurrenceRule !== null,
+      recurrence: recurrenceRule,
+      internalNotes: form.internalNotes.trim()
     };
 
     this.saving.set(true);
@@ -443,7 +673,12 @@ export class OwnerShiftsComponent implements OnInit {
       .subscribe({
         next: created => {
           this.saving.set(false);
-          this.showToast(`Turno creado para ${created.agentName}`);
+          const count = created.createdCount || 1;
+          if (count > 1) {
+            this.showToast(`Se crearon ${count} turnos recurrentes para ${created.agentName}`);
+          } else {
+            this.showToast(`Turno creado para ${created.agentName}`);
+          }
           this.closeDrawer();
           this.loadShifts();
         },
@@ -466,24 +701,47 @@ export class OwnerShiftsComponent implements OnInit {
       return;
     }
 
+    const scope: ShiftRecurrenceScope = current.recurrenceGroupId ? this.editScope() : 'single';
+    const payload: UpdateShiftPayload = {
+      date: form.date,
+      startTime: form.startTime,
+      endTime: form.endTime,
+      specialty: form.specialty,
+      scope,
+      internalNotes: form.internalNotes.trim()
+    };
+
+    if (!current.recurrenceGroupId || scope !== 'single') {
+      const recurrenceRule = this.buildRecurrenceRuleFromForm(form);
+      if (recurrenceRule) {
+        const preview = computeRecurrencePreview(form.date, recurrenceRule);
+        if (preview.error) {
+          this.drawerError.set(preview.error);
+          return;
+        }
+        payload.isRecurring = true;
+        payload.recurrence = recurrenceRule;
+      } else {
+        payload.isRecurring = false;
+        payload.recurrence = { frequency: 'none', interval: 1, endType: 'count', count: 1 };
+      }
+    }
+
     this.saving.set(true);
     this.shiftService
-      .updateShift(current.id, {
-        date: form.date,
-        startTime: form.startTime,
-        endTime: form.endTime,
-        specialty: form.specialty,
-        isRecurring: form.isRecurring,
-        internalNotes: form.internalNotes.trim(),
-        notifyOnStart: form.notifyOnStart
-      })
+      .updateShift(current.id, payload)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: updated => {
           this.saving.set(false);
           this.selectedShift.set(updated);
           this.syncEditFormFromShift(updated);
-          this.showToast('Turno actualizado correctamente');
+          const count = updated.updatedCount || 1;
+          if (count > 1) {
+            this.showToast(`Se actualizaron ${count} turnos de la serie`);
+          } else {
+            this.showToast('Turno actualizado correctamente');
+          }
           this.loadShifts(true);
         },
         error: err => {
@@ -498,15 +756,21 @@ export class OwnerShiftsComponent implements OnInit {
     const current = this.selectedShift();
     if (!current) return;
 
+    const scope: ShiftRecurrenceScope = current.recurrenceGroupId ? this.deleteScope() : 'single';
     this.deleting.set(true);
     this.drawerError.set(null);
     this.shiftService
-      .deleteShift(current.id)
+      .deleteShift(current.id, scope)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: () => {
+        next: res => {
           this.deleting.set(false);
-          this.showToast(`Turno de ${current.agentName} eliminado`);
+          const deletedCount = res?.deletedCount || 1;
+          if (deletedCount > 1) {
+            this.showToast(`Se eliminaron ${deletedCount} turnos de ${current.agentName}`);
+          } else {
+            this.showToast(`Turno de ${current.agentName} eliminado`);
+          }
           this.closeDrawer();
           this.loadShifts();
         },
@@ -518,29 +782,111 @@ export class OwnerShiftsComponent implements OnInit {
       });
   }
 
+  private buildRecurrenceRuleFromForm(form: ShiftFormModel): ShiftRecurrenceRule | null {
+    if (form.recurrencePreset === 'none') {
+      return null;
+    }
+
+    const freq: Exclude<ShiftRecurrenceFrequency, 'none'> =
+      form.recurrencePreset === 'custom'
+        ? form.recurrenceFrequency
+        : form.recurrencePreset;
+
+    const interval =
+      form.recurrencePreset === 'custom'
+        ? Math.max(1, Math.min(12, Math.floor(Number(form.recurrenceInterval) || 1)))
+        : 1;
+
+    const rule: ShiftRecurrenceRule = {
+      frequency: freq,
+      interval,
+      endType: form.recurrenceEndType
+    };
+
+    if (freq === 'weekdays') {
+      rule.daysOfWeek = [1, 2, 3, 4, 5];
+    } else if (freq === 'weekly') {
+      const wd = parseDateStr(form.date || toDateStr(new Date())).getDay();
+      rule.daysOfWeek =
+        form.recurrencePreset === 'custom'
+          ? sortWeekdaysMondayFirst(
+              form.recurrenceDaysOfWeek.length > 0 ? form.recurrenceDaysOfWeek : [wd]
+            )
+          : [wd];
+    }
+
+    if (form.recurrenceEndType === 'until') {
+      rule.untilDate = form.recurrenceUntilDate;
+    } else {
+      rule.count = Math.floor(Number(form.recurrenceCount) || 0);
+    }
+
+    return rule;
+  }
+
+  private detectPresetFromRule(rule: ShiftRecurrenceRule | null | undefined, dateStr: string): RecurrencePreset {
+    if (!rule || rule.frequency === 'none') return 'none';
+    const interval = rule.interval || 1;
+    if (rule.frequency === 'daily' && interval === 1) return 'daily';
+    if (rule.frequency === 'weekdays' && interval === 1) return 'weekdays';
+    if (rule.frequency === 'monthly' && interval === 1) return 'monthly';
+    if (rule.frequency === 'weekly' && interval === 1) {
+      const wd = parseDateStr(dateStr || toDateStr(new Date())).getDay();
+      const days = sortWeekdaysMondayFirst(rule.daysOfWeek || [wd]);
+      if (days.length === 1 && days[0] === wd) {
+        return 'weekly';
+      }
+      if (days.length === 5 && days.join(',') === '1,2,3,4,5') {
+        return 'weekdays';
+      }
+    }
+    return 'custom';
+  }
+
   private syncEditFormFromShift(shift: ShiftItem): void {
+    const wd = parseDateStr(shift.date || toDateStr(new Date())).getDay();
+    const rule = shift.recurrenceRule;
+    const preset = this.detectPresetFromRule(rule, shift.date);
+    const freq: Exclude<ShiftRecurrenceFrequency, 'none'> =
+      rule && rule.frequency !== 'none' ? rule.frequency : 'weekly';
+
     this.editForm.set({
       agentId: shift.agentId,
       date: shift.date,
       startTime: shift.startTime,
       endTime: shift.endTime,
       specialty: shift.specialty,
-      isRecurring: shift.isRecurring,
-      internalNotes: shift.internalNotes || '',
-      notifyOnStart: shift.notifyOnStart
+      recurrencePreset: preset,
+      recurrenceFrequency: freq === 'weekdays' && preset === 'custom' ? 'weekly' : freq,
+      recurrenceInterval: rule?.interval && rule.interval > 0 ? rule.interval : 1,
+      recurrenceDaysOfWeek:
+        rule?.daysOfWeek && rule.daysOfWeek.length > 0
+          ? sortWeekdaysMondayFirst(rule.daysOfWeek)
+          : [wd],
+      recurrenceEndType: rule?.endType || 'until',
+      recurrenceUntilDate: rule?.untilDate || addDaysToDateStr(shift.date, 28),
+      recurrenceCount: rule?.count && rule.count > 0 ? rule.count : 10,
+      internalNotes: shift.internalNotes || ''
     });
   }
 
-  private buildEmptyCreateForm(): ShiftFormModel {
+  private buildEmptyCreateForm(dateStr?: string, specialty = 'Sistemas'): ShiftFormModel {
+    const baseDate = dateStr || toDateStr(new Date());
+    const wd = parseDateStr(baseDate).getDay();
     return {
       agentId: '',
-      date: toDateStr(new Date()),
+      date: baseDate,
       startTime: '08:00',
       endTime: '14:00',
-      specialty: 'Sistemas',
-      isRecurring: false,
-      internalNotes: '',
-      notifyOnStart: true
+      specialty,
+      recurrencePreset: 'none',
+      recurrenceFrequency: 'weekly',
+      recurrenceInterval: 1,
+      recurrenceDaysOfWeek: [wd],
+      recurrenceEndType: 'until',
+      recurrenceUntilDate: addDaysToDateStr(baseDate, 28),
+      recurrenceCount: 10,
+      internalNotes: ''
     };
   }
 

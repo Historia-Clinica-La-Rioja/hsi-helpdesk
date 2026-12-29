@@ -187,15 +187,19 @@
           </div>
         </div>
 
-        <div class="kpi-card">
+        <button type="button" class="kpi-card kpi-card-interactive"
+          [class.has-alerts]="visibleActiveAlertsCount() > 0" [class.active]="drawerMode() === 'alerts'"
+          [attr.aria-expanded]="drawerMode() === 'alerts'" (click)="toggleAlertsDrawer()"
+          [title]="isOwner() ? 'Ver panel de alertas activas de todos los agentes' : 'Ver tus alertas activas'">
           <span class="kpi-icon-box orange">
             <span class="material-icons">warning_amber</span>
           </span>
           <div class="kpi-meta">
             <span class="kpi-title">Alertas activas</span>
-            <span class="kpi-value orange">{{ kpis().activeAlerts }}</span>
+            <span class="kpi-value orange">{{ visibleActiveAlertsCount() }}</span>
           </div>
-        </div>
+          <span class="material-icons kpi-chevron" aria-hidden="true">chevron_right</span>
+        </button>
       </div>
 
       @if (errorMessage()) {
@@ -283,9 +287,9 @@
                       </span>
                     </div>
 
-                    @if (item.shift.alerts.length > 0) {
+                    @if (getVisibleAlerts(item.shift).length > 0) {
                     <div class="shift-alerts-stack">
-                      @for (alert of item.shift.alerts; track alert) {
+                      @for (alert of getVisibleAlerts(item.shift); track alert) {
                       <div class="shift-alert-band">
                         @if (alert === 'HIGH_LOAD') {
                         <span class="alert-bolts" aria-hidden="true">⚡⚡</span>
@@ -326,7 +330,7 @@
                   [style.background-color]="sh.agentColor" (click)="openDetailDrawer(sh, $event)"
                   [title]="sh.agentName + ' (' + sh.startTime + ' – ' + sh.endTime + ') · ' + sh.specialty">
                   <span class="month-bar-text">{{ sh.agentShortName }} {{ sh.startTime }}</span>
-                  @if (sh.alerts.length > 0) {
+                  @if (getVisibleAlerts(sh).length > 0) {
                   <span class="material-icons month-alert-icon">warning</span>
                   }
                 </button>
@@ -375,11 +379,11 @@
         </div>
 
         <div class="form-field">
-          <label for="create-date">Fecha <span class="req">*</span></label>
+          <label for="create-date">Fecha de inicio <span class="req">*</span></label>
           <div class="date-input-wrap">
             <span class="date-display-text">{{ formatDisplayDateDDMMYYYY(createForm().date) || 'DD/MM/YYYY' }}</span>
             <input id="create-date" type="date" name="date" class="native-date-overlay" [ngModel]="createForm().date"
-              (ngModelChange)="patchCreateForm({ date: $event })" required />
+              (ngModelChange)="onFormDateChange('create', $event)" required />
             <span class="material-icons date-cal-icon">calendar_today</span>
           </div>
         </div>
@@ -420,12 +424,112 @@
           </select>
         </div>
 
-        <div class="toggle-field">
-          <span class="toggle-title">Turno recurrente</span>
-          <button type="button" role="switch" class="switch-btn" [attr.aria-checked]="createForm().isRecurring"
-            [class.on]="createForm().isRecurring" (click)="patchCreateForm({ isRecurring: !createForm().isRecurring })">
-            <span class="switch-thumb"></span>
-          </button>
+        <!-- Repetición estilo Google Calendar -->
+        <div class="recurrence-card">
+          <div class="form-field">
+            <label for="create-recurrence" class="recurrence-label">
+              <span class="material-icons">repeat</span>
+              <span>Repetición</span>
+            </label>
+            <select id="create-recurrence" name="recurrencePreset" [ngModel]="createForm().recurrencePreset"
+              (ngModelChange)="onRecurrencePresetChange('create', $event)">
+              <option value="none">No se repite</option>
+              <option value="daily">Todos los días</option>
+              <option value="weekdays">Todos los días hábiles (lunes a viernes)</option>
+              <option value="weekly">Cada semana el {{ getWeekdayInfo(createForm().date).full }}</option>
+              <option value="monthly">Todos los meses el día {{ getDayOfMonth(createForm().date) }}</option>
+              <option value="custom">Personalizar...</option>
+            </select>
+          </div>
+
+          @if (createForm().recurrencePreset === 'custom') {
+          <div class="recurrence-custom-box">
+            <div class="recurrence-interval-row">
+              <span class="rec-sub-label">Repetir cada</span>
+              <input type="number" name="createInterval" min="1" max="12" class="rec-number-input"
+                [ngModel]="createForm().recurrenceInterval"
+                (ngModelChange)="patchCreateForm({ recurrenceInterval: +$event || 1 })" />
+              <select name="createFreq" class="rec-unit-select" [ngModel]="createForm().recurrenceFrequency"
+                (ngModelChange)="patchCreateForm({ recurrenceFrequency: $event })">
+                <option value="daily">{{ createForm().recurrenceInterval === 1 ? 'día' : 'días' }}</option>
+                <option value="weekly">{{ createForm().recurrenceInterval === 1 ? 'semana' : 'semanas' }}</option>
+                <option value="monthly">{{ createForm().recurrenceInterval === 1 ? 'mes' : 'meses' }}</option>
+              </select>
+            </div>
+
+            @if (createForm().recurrenceFrequency === 'weekly') {
+            <div class="recurrence-weekdays-block">
+              <span class="rec-sub-label">Se repite el</span>
+              <div class="weekday-pills-row" role="group" aria-label="Días de la semana">
+                @for (wd of RECURRENCE_WEEKDAYS; track wd.value) {
+                <button type="button" class="weekday-pill" [class.active]="isWeekdayChecked(createForm(), wd.value)"
+                  [attr.aria-pressed]="isWeekdayChecked(createForm(), wd.value)" [title]="wd.full"
+                  (click)="toggleRecurrenceWeekday('create', wd.value)">
+                  {{ wd.letter }}
+                </button>
+                }
+              </div>
+            </div>
+            }
+          </div>
+          }
+
+          @if (createForm().recurrencePreset !== 'none') {
+          <div class="recurrence-end-block">
+            <span class="rec-sub-label">Finaliza</span>
+            <div class="rec-end-option">
+              <label class="rec-radio-label">
+                <input type="radio" name="createEndType" value="until" [ngModel]="createForm().recurrenceEndType"
+                  (ngModelChange)="patchCreateForm({ recurrenceEndType: $event })" />
+                <span>El</span>
+              </label>
+              <div class="date-input-wrap compact-date" [class.disabled]="createForm().recurrenceEndType !== 'until'">
+                <span class="date-display-text">
+                  {{ formatDisplayDateDDMMYYYY(createForm().recurrenceUntilDate) || 'DD/MM/YYYY' }}
+                </span>
+                <input type="date" name="createUntilDate" class="native-date-overlay" [min]="createForm().date"
+                  [disabled]="createForm().recurrenceEndType !== 'until'"
+                  [ngModel]="createForm().recurrenceUntilDate"
+                  (ngModelChange)="patchCreateForm({ recurrenceUntilDate: $event })" />
+                <span class="material-icons date-cal-icon">calendar_today</span>
+              </div>
+            </div>
+
+            <div class="rec-end-option">
+              <label class="rec-radio-label">
+                <input type="radio" name="createEndType" value="count" [ngModel]="createForm().recurrenceEndType"
+                  (ngModelChange)="patchCreateForm({ recurrenceEndType: $event })" />
+                <span>Después de</span>
+              </label>
+              <div class="rec-count-wrap">
+                <input type="number" name="createCount" min="1" [max]="MAX_RECURRENCE_OCCURRENCES"
+                  class="rec-number-input" [disabled]="createForm().recurrenceEndType !== 'count'"
+                  [ngModel]="createForm().recurrenceCount"
+                  (ngModelChange)="patchCreateForm({ recurrenceCount: +$event || 1 })" />
+                <span class="rec-count-suffix">turnos</span>
+              </div>
+            </div>
+
+            @if (createRecurrencePreview().error) {
+            <div class="rec-preview-box error">
+              <span class="material-icons">error_outline</span>
+              <span>{{ createRecurrencePreview().error }}</span>
+            </div>
+            } @else {
+            <div class="rec-preview-box">
+              <span class="material-icons">event_repeat</span>
+              <span>
+                Se programarán <strong>{{ createRecurrencePreview().dates.length }}</strong>
+                {{ createRecurrencePreview().dates.length === 1 ? 'turno' : 'turnos' }}
+                @if (createRecurrencePreview().dates.length > 1) {
+                · del {{ formatDisplayDateDDMMYYYY(createRecurrencePreview().dates[0]) }} al
+                {{ formatDisplayDateDDMMYYYY(createRecurrencePreview().dates[createRecurrencePreview().dates.length - 1]) }}
+                }
+              </span>
+            </div>
+            }
+          </div>
+          }
         </div>
 
         <div class="form-field">
@@ -438,25 +542,13 @@
             (ngModelChange)="patchCreateForm({ internalNotes: $event })"></textarea>
         </div>
 
-        <div class="toggle-field with-help">
-          <div>
-            <span class="toggle-title">Notificar al agente</span>
-            <p class="toggle-help">Se enviará una notificación al iniciar el turno</p>
-          </div>
-          <button type="button" role="switch" class="switch-btn" [attr.aria-checked]="createForm().notifyOnStart"
-            [class.on]="createForm().notifyOnStart"
-            (click)="patchCreateForm({ notifyOnStart: !createForm().notifyOnStart })">
-            <span class="switch-thumb"></span>
-          </button>
-        </div>
-
         <div class="drawer-footer">
           <button type="button" class="btn-outline" (click)="closeDrawer()" [disabled]="saving()">
             Cancelar
           </button>
           <button type="submit" class="btn-green"
-            [disabled]="saving() || !createForm().agentId || createDurationHours() <= 0">
-            {{ saving() ? 'Guardando...' : 'Guardar turno' }}
+            [disabled]="saving() || !createForm().agentId || createDurationHours() <= 0 || !!createRecurrencePreview().error">
+            {{ saving() ? 'Guardando...' : (createForm().recurrencePreset !== 'none' && createRecurrencePreview().dates.length > 1 ? 'Guardar ' + createRecurrencePreview().dates.length + ' turnos' : 'Guardar turno') }}
           </button>
         </div>
       </form>
@@ -489,9 +581,9 @@
             <div class="detail-badges-row">
               <span class="detail-spec-badge">{{ sh.specialty }}</span>
               @if (sh.isRecurring) {
-              <span class="detail-recurring-badge">
+              <span class="detail-recurring-badge" [title]="formatRecurrenceRuleSummary(sh.recurrenceRule, sh.date)">
                 <span class="material-icons">repeat</span>
-                Recurrente
+                {{ sh.recurrenceRule ? formatRecurrenceRuleSummary(sh.recurrenceRule, sh.date) : 'Recurrente' }}
               </span>
               }
             </div>
@@ -553,10 +645,10 @@
           </div>
         </div>
 
-        <!-- Alertas activas en el turno -->
-        @if (sh.alerts.length > 0) {
+        <!-- Alertas activas en el turno (Owner: todas; Agente: solo las suyas) -->
+        @if (getVisibleAlerts(sh).length > 0) {
         <div class="detail-alerts-box">
-          @for (alert of sh.alerts; track alert) {
+          @for (alert of getVisibleAlerts(sh); track alert) {
           <div class="detail-alert-pill" [class.high]="alert === 'HIGH_LOAD'" [class.low]="alert === 'LOW_RESOLUTION'">
             @if (alert === 'HIGH_LOAD') {
             <span>⚡⚡</span>
@@ -583,12 +675,33 @@
         <div class="detail-edit-section">
           <span class="edit-section-title">Configuración del turno</span>
 
+          @if (sh.recurrenceGroupId) {
+          <div class="scope-selector-box">
+            <span class="rec-sub-label">Aplicar cambios a:</span>
+            <label class="scope-radio-row">
+              <input type="radio" name="editScope" value="single" [ngModel]="editScope()"
+                (ngModelChange)="editScope.set($event)" />
+              <span>Solo este turno</span>
+            </label>
+            <label class="scope-radio-row">
+              <input type="radio" name="editScope" value="following" [ngModel]="editScope()"
+                (ngModelChange)="editScope.set($event)" />
+              <span>Este turno y los siguientes</span>
+            </label>
+            <label class="scope-radio-row">
+              <input type="radio" name="editScope" value="all" [ngModel]="editScope()"
+                (ngModelChange)="editScope.set($event)" />
+              <span>Todos los turnos de la serie</span>
+            </label>
+          </div>
+          }
+
           <div class="form-field compact-field">
             <label for="edit-date">Fecha</label>
             <div class="date-input-wrap">
               <span class="date-display-text">{{ formatDisplayDateDDMMYYYY(editForm().date) }}</span>
               <input id="edit-date" type="date" class="native-date-overlay" [ngModel]="editForm().date"
-                (ngModelChange)="patchEditForm({ date: $event })" />
+                (ngModelChange)="onFormDateChange('edit', $event)" />
               <span class="material-icons date-cal-icon">calendar_today</span>
             </div>
           </div>
@@ -629,13 +742,113 @@
             </select>
           </div>
 
-          <div class="toggle-field compact-toggle">
-            <span class="toggle-title">Turno recurrente</span>
-            <button type="button" role="switch" class="switch-btn" [attr.aria-checked]="editForm().isRecurring"
-              [class.on]="editForm().isRecurring" (click)="patchEditForm({ isRecurring: !editForm().isRecurring })">
-              <span class="switch-thumb"></span>
-            </button>
+          @if (canEditRecurrenceInDetail()) {
+          <div class="recurrence-card compact-rec">
+            <div class="form-field compact-field">
+              <label for="edit-recurrence" class="recurrence-label">
+                <span class="material-icons">repeat</span>
+                <span>Repetición</span>
+              </label>
+              <select id="edit-recurrence" [ngModel]="editForm().recurrencePreset"
+                (ngModelChange)="onRecurrencePresetChange('edit', $event)">
+                <option value="none">No se repite</option>
+                <option value="daily">Todos los días</option>
+                <option value="weekdays">Todos los días hábiles (lunes a viernes)</option>
+                <option value="weekly">Cada semana el {{ getWeekdayInfo(editForm().date).full }}</option>
+                <option value="monthly">Todos los meses el día {{ getDayOfMonth(editForm().date) }}</option>
+                <option value="custom">Personalizar...</option>
+              </select>
+            </div>
+
+            @if (editForm().recurrencePreset === 'custom') {
+            <div class="recurrence-custom-box">
+              <div class="recurrence-interval-row">
+                <span class="rec-sub-label">Repetir cada</span>
+                <input type="number" min="1" max="12" class="rec-number-input"
+                  [ngModel]="editForm().recurrenceInterval"
+                  (ngModelChange)="patchEditForm({ recurrenceInterval: +$event || 1 })" />
+                <select class="rec-unit-select" [ngModel]="editForm().recurrenceFrequency"
+                  (ngModelChange)="patchEditForm({ recurrenceFrequency: $event })">
+                  <option value="daily">{{ editForm().recurrenceInterval === 1 ? 'día' : 'días' }}</option>
+                  <option value="weekly">{{ editForm().recurrenceInterval === 1 ? 'semana' : 'semanas' }}</option>
+                  <option value="monthly">{{ editForm().recurrenceInterval === 1 ? 'mes' : 'meses' }}</option>
+                </select>
+              </div>
+
+              @if (editForm().recurrenceFrequency === 'weekly') {
+              <div class="recurrence-weekdays-block">
+                <span class="rec-sub-label">Se repite el</span>
+                <div class="weekday-pills-row" role="group" aria-label="Días de la semana">
+                  @for (wd of RECURRENCE_WEEKDAYS; track wd.value) {
+                  <button type="button" class="weekday-pill" [class.active]="isWeekdayChecked(editForm(), wd.value)"
+                    [attr.aria-pressed]="isWeekdayChecked(editForm(), wd.value)" [title]="wd.full"
+                    (click)="toggleRecurrenceWeekday('edit', wd.value)">
+                    {{ wd.letter }}
+                  </button>
+                  }
+                </div>
+              </div>
+              }
+            </div>
+            }
+
+            @if (editForm().recurrencePreset !== 'none') {
+            <div class="recurrence-end-block">
+              <span class="rec-sub-label">Finaliza</span>
+              <div class="rec-end-option">
+                <label class="rec-radio-label">
+                  <input type="radio" name="editEndType" value="until" [ngModel]="editForm().recurrenceEndType"
+                    (ngModelChange)="patchEditForm({ recurrenceEndType: $event })" />
+                  <span>El</span>
+                </label>
+                <div class="date-input-wrap compact-date" [class.disabled]="editForm().recurrenceEndType !== 'until'">
+                  <span class="date-display-text">
+                    {{ formatDisplayDateDDMMYYYY(editForm().recurrenceUntilDate) || 'DD/MM/YYYY' }}
+                  </span>
+                  <input type="date" class="native-date-overlay" [min]="editForm().date"
+                    [disabled]="editForm().recurrenceEndType !== 'until'"
+                    [ngModel]="editForm().recurrenceUntilDate"
+                    (ngModelChange)="patchEditForm({ recurrenceUntilDate: $event })" />
+                  <span class="material-icons date-cal-icon">calendar_today</span>
+                </div>
+              </div>
+
+              <div class="rec-end-option">
+                <label class="rec-radio-label">
+                  <input type="radio" name="editEndType" value="count" [ngModel]="editForm().recurrenceEndType"
+                    (ngModelChange)="patchEditForm({ recurrenceEndType: $event })" />
+                  <span>Después de</span>
+                </label>
+                <div class="rec-count-wrap">
+                  <input type="number" min="1" [max]="MAX_RECURRENCE_OCCURRENCES" class="rec-number-input"
+                    [disabled]="editForm().recurrenceEndType !== 'count'" [ngModel]="editForm().recurrenceCount"
+                    (ngModelChange)="patchEditForm({ recurrenceCount: +$event || 1 })" />
+                  <span class="rec-count-suffix">turnos</span>
+                </div>
+              </div>
+
+              @if (editRecurrencePreview().error) {
+              <div class="rec-preview-box error">
+                <span class="material-icons">error_outline</span>
+                <span>{{ editRecurrencePreview().error }}</span>
+              </div>
+              } @else {
+              <div class="rec-preview-box">
+                <span class="material-icons">event_repeat</span>
+                <span>
+                  {{ editRecurrencePreview().dates.length }}
+                  {{ editRecurrencePreview().dates.length === 1 ? 'turno' : 'turnos' }}
+                  @if (editRecurrencePreview().dates.length > 1) {
+                  · del {{ formatDisplayDateDDMMYYYY(editRecurrencePreview().dates[0]) }} al
+                  {{ formatDisplayDateDDMMYYYY(editRecurrencePreview().dates[editRecurrencePreview().dates.length - 1]) }}
+                  }
+                </span>
+              </div>
+              }
+            </div>
+            }
           </div>
+          }
 
           <div class="form-field compact-field">
             <div class="label-with-counter">
@@ -646,20 +859,32 @@
               [ngModel]="editForm().internalNotes"
               (ngModelChange)="patchEditForm({ internalNotes: $event })"></textarea>
           </div>
-
-          <div class="toggle-field compact-toggle">
-            <span class="toggle-title">Notificar al agente</span>
-            <button type="button" role="switch" class="switch-btn" [attr.aria-checked]="editForm().notifyOnStart"
-              [class.on]="editForm().notifyOnStart"
-              (click)="patchEditForm({ notifyOnStart: !editForm().notifyOnStart })">
-              <span class="switch-thumb"></span>
-            </button>
-          </div>
         </div>
 
         @if (confirmDeleteOpen()) {
         <div class="delete-confirm-box">
+          @if (sh.recurrenceGroupId) {
+          <p><strong>Eliminar turno recurrente</strong> de {{ sh.agentName }}:</p>
+          <div class="delete-scope-options">
+            <label class="scope-radio-row danger">
+              <input type="radio" name="deleteScope" value="single" [ngModel]="deleteScope()"
+                (ngModelChange)="deleteScope.set($event)" />
+              <span>Solo este turno</span>
+            </label>
+            <label class="scope-radio-row danger">
+              <input type="radio" name="deleteScope" value="following" [ngModel]="deleteScope()"
+                (ngModelChange)="deleteScope.set($event)" />
+              <span>Este turno y los siguientes</span>
+            </label>
+            <label class="scope-radio-row danger">
+              <input type="radio" name="deleteScope" value="all" [ngModel]="deleteScope()"
+                (ngModelChange)="deleteScope.set($event)" />
+              <span>Todos los turnos de la serie</span>
+            </label>
+          </div>
+          } @else {
           <p>¿Seguro que querés eliminar este turno de <strong>{{ sh.agentName }}</strong>?</p>
+          }
           <div class="delete-confirm-actions">
             <button type="button" class="btn-outline small" (click)="confirmDeleteOpen.set(false)"
               [disabled]="deleting()">
@@ -688,10 +913,108 @@
           Eliminar turno
         </button>
         <button type="button" class="btn-green" (click)="submitUpdateShift()"
-          [disabled]="saving() || deleting() || editDurationHours() <= 0">
+          [disabled]="saving() || deleting() || editDurationHours() <= 0 || (canEditRecurrenceInDetail() && !!editRecurrencePreview().error)">
           {{ saving() ? 'Guardando...' : 'Guardar turno' }}
         </button>
         }
+      </div>
+      }
+
+      <!-- MODO C: Panel de visualización de Alertas Activas (Sistema de Triage) -->
+      @if (drawerMode() === 'alerts') {
+      <div class="drawer-header">
+        <div class="alerts-drawer-title">
+          <h2>Alertas activas</h2>
+          <span class="alerts-scope-subtitle">
+            {{ isOwner() ? 'Triage general · Todos los agentes' : 'Triage personal · Solo tus alertas' }}
+          </span>
+        </div>
+        <button type="button" class="drawer-close-btn" (click)="closeDrawer()" aria-label="Cerrar panel de alertas">
+          <span class="material-icons">close</span>
+        </button>
+      </div>
+
+      <div class="drawer-body alerts-body">
+        @if (!isOwner()) {
+        <div class="alerts-privacy-note">
+          <span class="material-icons">lock_outline</span>
+          <span>Solo podés visualizar las alertas activas correspondientes a tus propios turnos.</span>
+        </div>
+        }
+
+        <div class="alerts-filter-chips" role="group" aria-label="Filtrar tipo de alerta">
+          <button type="button" class="alert-filter-chip" [class.active]="alertFilter() === 'all'"
+            (click)="alertFilter.set('all')">
+            Todas ({{ alertedShifts().length }})
+          </button>
+          <button type="button" class="alert-filter-chip high" [class.active]="alertFilter() === 'HIGH_LOAD'"
+            (click)="alertFilter.set('HIGH_LOAD')">
+            Carga elevada ({{ highLoadAlertCount() }})
+          </button>
+          <button type="button" class="alert-filter-chip low" [class.active]="alertFilter() === 'LOW_RESOLUTION'"
+            (click)="alertFilter.set('LOW_RESOLUTION')">
+            Baja resolución ({{ lowResolutionAlertCount() }})
+          </button>
+        </div>
+
+        <div class="alerts-list">
+          @for (entry of filteredAlertedShifts(); track entry.shift.id) {
+          <button type="button" class="triage-alert-card" (click)="openDetailDrawer(entry.shift)">
+            <div class="triage-card-top">
+              <span class="triage-avatar" [style.background-color]="entry.shift.agentColor">
+                {{ getAgentInitial(entry.shift.agentName) }}
+              </span>
+              <div class="triage-agent-info">
+                <strong class="triage-agent-name">{{ entry.shift.agentName }}</strong>
+                <span class="triage-shift-meta">
+                  {{ formatDisplayDateDDMMYYYY(entry.shift.date) }} · {{ entry.shift.startTime }} – {{ entry.shift.endTime }}
+                </span>
+              </div>
+              <span class="triage-spec-pill">{{ entry.shift.specialty }}</span>
+            </div>
+
+            <div class="triage-badges-stack">
+              @for (alert of entry.alerts; track alert) {
+              <div class="detail-alert-pill compact" [class.high]="alert === 'HIGH_LOAD'"
+                [class.low]="alert === 'LOW_RESOLUTION'">
+                @if (alert === 'HIGH_LOAD') {
+                <span>⚡⚡</span>
+                <span>Carga elevada ({{ entry.shift.metrics.taken }} tickets tomados)</span>
+                } @else {
+                <span class="material-icons">trending_down</span>
+                <span>Baja resolución ({{ getResolutionPct(entry.shift) }}% · {{ entry.shift.metrics.resolved }}/{{ entry.shift.metrics.taken }})</span>
+                }
+              </div>
+              }
+            </div>
+
+            <div class="triage-card-footer">
+              <span>Tomados: <strong>{{ entry.shift.metrics.taken }}</strong></span>
+              <span>Resueltos: <strong>{{ entry.shift.metrics.resolved }}</strong></span>
+              <span>Transf.: <strong>{{ entry.shift.metrics.transferred }}</strong></span>
+              <span class="triage-open-link">Ver turno →</span>
+            </div>
+          </button>
+          } @empty {
+          <div class="alerts-empty-state">
+            <span class="material-icons">verified_user</span>
+            <h3>Sin alertas activas</h3>
+            <p>
+              @if (isOwner()) {
+              No se registran alertas activas en el período seleccionado.
+              } @else {
+              No tenés alertas activas en el período seleccionado.
+              }
+            </p>
+          </div>
+          }
+        </div>
+      </div>
+
+      <div class="drawer-footer">
+        <button type="button" class="btn-outline" (click)="closeDrawer()">
+          Cerrar
+        </button>
       </div>
       }
     </aside>
