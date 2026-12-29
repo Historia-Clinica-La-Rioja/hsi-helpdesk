@@ -15,6 +15,7 @@ import (
 )
 
 const CloseRequestCooldown = 5 * time.Minute
+const AgentOnlineWindow = 65 * time.Second
 
 var (
 	PriorityNameToID = map[string]primitive.ObjectID{
@@ -191,6 +192,19 @@ func (s *ticketService) CreateTicket(createdBy primitive.ObjectID, req *models.A
 			resolvedTags = append(resolvedTags, tagID.Hex())
 		}
 	}
+
+	priorityName := PriorityIDToName[priorityID]
+	if priorityName == "" {
+		if dbPrio, err := s.ticketRepo.FindPriorityByID(priorityID); err == nil && dbPrio != nil {
+			priorityName = dbPrio.Name
+		} else {
+			priorityName = req.Priority
+		}
+	}
+	if strings.TrimSpace(priorityName) == "" {
+		priorityName = "Media"
+	}
+	s.dispatchNewTicketToOnlineAgents(dbTicket, createdBy, fullName, inst.Name, priorityName, resolvedTags, now)
 
 	req.ID = dbTicket.ID.Hex()
 	req.UserID = username
@@ -1221,6 +1235,71 @@ func (s *ticketService) ChangeTicketPriority(userObjectID primitive.ObjectID, ro
 }
 
 // --- Helpers internos ---
+
+func isAgentOnline(u *models.User, now time.Time) bool {
+	if u == nil || !u.IsActive || u.DeletedAt != nil {
+		return false
+	}
+	if u.IsOnlineForcedOff || u.LastSeenAt == nil {
+		return false
+	}
+	return now.Sub(*u.LastSeenAt) <= AgentOnlineWindow
+}
+
+func (s *ticketService) dispatchNewTicketToOnlineAgents(
+	dbT *models.DBTicket,
+	creatorID primitive.ObjectID,
+	creatorName, instName, priorityName string,
+	resolvedTags []string,
+	now time.Time,
+) {
+	if s.emailService == nil || dbT == nil {
+		return
+	}
+
+	agents, err := s.ticketRepo.GetAgents()
+	if err != nil {
+		log.Printf("Error consultando agentes para notificar ticket nuevo %s: %v", dbT.ID.Hex(), err)
+		return
+	}
+
+	sentRecipients := make(map[string]struct{})
+	for i := range agents {
+		ag := &agents[i]
+		if ag.ID == creatorID {
+			continue
+		}
+		if !isAgentOnline(ag, now) {
+			continue
+		}
+		if !ag.EmailVerified {
+			continue
+		}
+		validEmail, err := ValidateEmailFormat(ag.Email)
+		if err != nil {
+			continue
+		}
+		if _, dup := sentRecipients[validEmail]; dup {
+			continue
+		}
+		sentRecipients[validEmail] = struct{}{}
+
+		s.emailService.NotifyNewTicketToAgent(
+			dbT.ID,
+			creatorID,
+			ag.ID,
+			validEmail,
+			dbT.Title,
+			dbT.Body,
+			instName,
+			priorityName,
+			resolvedTags,
+			creatorName,
+			len(dbT.Attachments),
+			dbT.CreatedAt,
+		)
+	}
+}
 
 func (s *ticketService) dispatchTicketAssignedEmail(dbT *models.DBTicket, agentID primitive.ObjectID, agentName string, assignedAt time.Time) {
 	if s.emailService == nil || dbT == nil {

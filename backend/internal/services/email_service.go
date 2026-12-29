@@ -57,6 +57,7 @@ type EmailService interface {
 	NotifyTicketTransferred(ticketID, actorID, toAgentID primitive.ObjectID, recipient, title, fromAgentName, toAgentName, reason string, transferredAt time.Time)
 	NotifyTicketResolved(ticketID, actorID primitive.ObjectID, recipient, title string, tags []string, resolverName, resolutionText string, resolutionAttachments int, createdAt, resolvedAt time.Time)
 	NotifyAgentPendingReply(ticketID, messageID, agentID primitive.ObjectID, recipient, title, userName, messageContent string, attachmentsCount int, sentAt time.Time, isReopened bool)
+	NotifyNewTicketToAgent(ticketID, creatorID, agentID primitive.ObjectID, recipient, title, description, institution, priority string, tags []string, userName string, attachmentsCount int, createdAt time.Time)
 	CancelPendingAgentReplies(ticketID primitive.ObjectID)
 	StartWorker(ctx context.Context)
 }
@@ -171,6 +172,56 @@ func (s *emailService) SendVerificationCode(recipient, userName, code string, ex
 
 	return nil
 }
+
+func (s *emailService) NotifyNewTicketToAgent(
+	ticketID, creatorID, agentID primitive.ObjectID,
+	recipient, title, description, institution, priority string,
+	tags []string, userName string, attachmentsCount int, createdAt time.Time,
+) {
+	validEmail, err := ValidateEmailFormat(recipient)
+	if err != nil {
+		return
+	}
+
+	if strings.TrimSpace(userName) == "" {
+		userName = "Usuario HSI"
+	}
+	if strings.TrimSpace(priority) == "" {
+		priority = "Media"
+	}
+
+	subject, htmlBody, textBody, err := renderNewTicketForAgentEmail(NewTicketForAgentEmailData{
+		TicketID:         ticketID.Hex(),
+		ShortCode:        ShortTicketCode(ticketID.Hex()),
+		Title:            title,
+		Description:      description,
+		Institution:      institution,
+		Priority:         priority,
+		TagsText:         strings.Join(tags, ", "),
+		UserName:         userName,
+		AttachmentsCount: attachmentsCount,
+		CreatedAt:        FormatArgentinaTime(createdAt),
+		PortalURL:        s.cfg.PublicURL,
+	})
+	if err != nil {
+		log.Printf("Error renderizando plantilla de nuevo ticket %s para agente %s: %v", ticketID.Hex(), agentID.Hex(), err)
+		return
+	}
+
+	targetAgent := agentID
+	s.enqueueAndDispatch(&models.EmailNotification{
+		IdempotencyKey: fmt.Sprintf("%s:%s:%s", models.EmailEventNewTicketAgent, ticketID.Hex(), agentID.Hex()),
+		TicketID:       ticketID,
+		EventType:      models.EmailEventNewTicketAgent,
+		RecipientRole:  models.EmailRecipientRoleAgent,
+		TargetAgentID:  &targetAgent,
+		Recipient:      validEmail,
+		Subject:        subject,
+		HTMLBody:       htmlBody,
+		TextBody:       textBody,
+	}, creatorID)
+}
+
 
 func (s *emailService) NotifyTicketAssigned(ticketID, agentID primitive.ObjectID, recipient, title, institution, priority, agentName string, assignedAt time.Time) {
 	validEmail, err := ValidateEmailFormat(recipient)

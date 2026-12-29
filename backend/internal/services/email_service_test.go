@@ -77,6 +77,14 @@ type spyEmailService struct {
 	cancelCounts int
 }
 
+func (s *spyEmailService) NotifyNewTicketToAgent(ticketID, creatorID, agentID primitive.ObjectID, recipient, title, description, institution, priority string, tags []string, userName string, attachmentsCount int, createdAt time.Time) {
+	s.events = append(s.events, recordedEmailEvent{
+		kind:      models.EmailEventNewTicketAgent,
+		recipient: recipient,
+		agentID:   agentID,
+	})
+}
+
 func (s *spyEmailService) ValidateEmail(raw string) (string, error) {
 	return ValidateEmailFormat(raw)
 }
@@ -210,7 +218,16 @@ func (m *emailFlowTicketRepo) FindUserByID(id primitive.ObjectID) (*models.User,
 	return nil, errors.New("user not found")
 }
 
-func (m *emailFlowTicketRepo) GetAgents() ([]models.User, error) { return nil, nil }
+func (m *emailFlowTicketRepo) GetAgents() ([]models.User, error) {
+	out := make([]models.User, 0)
+	for _, u := range m.users {
+		if isSupportRole(u.Role) {
+			out = append(out, *u)
+		}
+	}
+	return out, nil
+}
+
 func (m *emailFlowTicketRepo) CountActiveTicketsByAgent(agentID primitive.ObjectID) (int, error) {
 	return 0, nil
 }
@@ -336,7 +353,7 @@ func TestEmailFlow_LifecycleAndPendingRules(t *testing.T) {
 		Role:          "AGENT",
 	}
 
-	// 1. Crear ticket toma el correo verificado de la cuenta y NO envía correo
+	// 1. Crear ticket toma el correo verificado de la cuenta y NO envía correo si no hay agentes online
 	created, err := svc.CreateTicket(userID, &models.APITicket{
 		Title:       "Error al firmar",
 		Description: "No permite firmar evolución",
@@ -351,7 +368,7 @@ func TestEmailFlow_LifecycleAndPendingRules(t *testing.T) {
 		t.Fatalf("expected ContactEmail from verified account, got %q", created.ContactEmail)
 	}
 	if len(spy.events) != 0 {
-		t.Fatalf("expected 0 emails on CreateTicket, got %d", len(spy.events))
+		t.Fatalf("expected 0 emails on CreateTicket when no agents are online, got %d", len(spy.events))
 	}
 
 	ticketID, _ := primitive.ObjectIDFromHex(created.ID)
@@ -432,5 +449,50 @@ func TestEmailFlow_LifecycleAndPendingRules(t *testing.T) {
 	}
 	if len(spy.events) != 7 || spy.events[6].kind != models.EmailEventTicketReopened || !spy.events[6].isReopened || spy.events[6].recipient != "agente2@salud.larioja.gob.ar" {
 		t.Fatalf("expected 1 ticket_reopened email to agent2, got %+v", spy.events)
+	}
+}
+
+func TestNewTicket_NotifiesOnlyOnlineVerifiedAgents(t *testing.T) {
+	repo := newEmailFlowTicketRepo()
+	spy := &spyEmailService{}
+	svc := NewTicketService(repo, nil, spy)
+
+	now := time.Now().UTC()
+	recent := now.Add(-15 * time.Second)
+	stale := now.Add(-2 * time.Minute)
+	deletedAt := now.Add(-1 * time.Hour)
+
+	userID := primitive.NewObjectID()
+	onlineOK := primitive.NewObjectID()
+	offlineForced := primitive.NewObjectID()
+	offlineStale := primitive.NewObjectID()
+	disabledAgent := primitive.NewObjectID()
+	unverifiedAgent := primitive.NewObjectID()
+	deletedAgent := primitive.NewObjectID()
+
+	repo.users[userID] = &models.User{ID: userID, Username: "medico1", Email: "medico@gmail.com", EmailVerified: true, Role: "user"}
+	repo.users[onlineOK] = &models.User{ID: onlineOK, Username: "ag_ok", Email: "guardia@salud.larioja.gob.ar", EmailVerified: true, IsActive: true, Role: "AGENT", LastSeenAt: &recent}
+	repo.users[offlineForced] = &models.User{ID: offlineForced, Username: "ag_off", Email: "desconectado@salud.larioja.gob.ar", EmailVerified: true, IsActive: true, Role: "AGENT", LastSeenAt: &recent, IsOnlineForcedOff: true}
+	repo.users[offlineStale] = &models.User{ID: offlineStale, Username: "ag_stale", Email: "inactivo@salud.larioja.gob.ar", EmailVerified: true, IsActive: true, Role: "AGENT", LastSeenAt: &stale}
+	repo.users[disabledAgent] = &models.User{ID: disabledAgent, Username: "ag_dis", Email: "bloqueado@salud.larioja.gob.ar", EmailVerified: true, IsActive: false, Role: "AGENT", LastSeenAt: &recent}
+	repo.users[unverifiedAgent] = &models.User{ID: unverifiedAgent, Username: "ag_unv", Email: "sinverif@salud.larioja.gob.ar", EmailVerified: false, IsActive: true, Role: "AGENT", LastSeenAt: &recent}
+	repo.users[deletedAgent] = &models.User{ID: deletedAgent, Username: "ag_del", Email: "borrado@salud.larioja.gob.ar", EmailVerified: true, IsActive: true, Role: "AGENT", LastSeenAt: &recent, DeletedAt: &deletedAt}
+
+	_, err := svc.CreateTicket(userID, &models.APITicket{
+		Title:       "Sin acceso a internación",
+		Description: "Pantalla en blanco al cargar paciente",
+		Institution: "Hospital Vera Barros",
+		Priority:    "Crítica",
+		Tags:        []string{"Acceso"},
+	})
+	if err != nil {
+		t.Fatalf("CreateTicket failed: %v", err)
+	}
+
+	if len(spy.events) != 1 {
+		t.Fatalf("expected exactly 1 email to online verified agent, got %d: %+v", len(spy.events), spy.events)
+	}
+	if spy.events[0].kind != models.EmailEventNewTicketAgent || spy.events[0].agentID != onlineOK || spy.events[0].recipient != "guardia@salud.larioja.gob.ar" {
+		t.Fatalf("unexpected email event: %+v", spy.events[0])
 	}
 }

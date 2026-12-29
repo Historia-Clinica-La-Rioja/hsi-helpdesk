@@ -24,6 +24,8 @@ func (s *stubAccountEmailSender) SendVerificationCode(recipient, userName, code 
 	s.lastOTPCode = code
 	return nil
 }
+func (s *stubAccountEmailSender) NotifyNewTicketToAgent(primitive.ObjectID, primitive.ObjectID, primitive.ObjectID, string, string, string, string, string, []string, string, int, time.Time) {
+}
 func (s *stubAccountEmailSender) NotifyTicketAssigned(primitive.ObjectID, primitive.ObjectID, string, string, string, string, string, time.Time) {
 }
 func (s *stubAccountEmailSender) NotifyTicketTransferred(primitive.ObjectID, primitive.ObjectID, primitive.ObjectID, string, string, string, string, string, time.Time) {
