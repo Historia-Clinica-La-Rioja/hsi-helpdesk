@@ -16,9 +16,11 @@ import (
 	"github.com/Historia-Clinica-La-Rioja/hsi-helpdesk/config"
 	"github.com/Historia-Clinica-La-Rioja/hsi-helpdesk/internal/handlers"
 	"github.com/Historia-Clinica-La-Rioja/hsi-helpdesk/internal/middleware"
+	"github.com/Historia-Clinica-La-Rioja/hsi-helpdesk/internal/models"
 	"github.com/Historia-Clinica-La-Rioja/hsi-helpdesk/internal/repositories"
 	"github.com/Historia-Clinica-La-Rioja/hsi-helpdesk/internal/services"
 	"github.com/gin-gonic/gin"
+	"go.mongodb.org/mongo-driver/bson/primitive"
 )
 
 const (
@@ -27,15 +29,17 @@ const (
 )
 
 type appHandlers struct {
-	ticket      *handlers.TicketHandler
-	auth        *handlers.AuthHandler
-	institution *handlers.InstitutionHandler
-	priority    *handlers.PriorityHandler
-	faq         *handlers.FaqHandler
-	chatbot     *handlers.ChatbotHandler
-	presence    *handlers.PresenceHandler
-	owner       *handlers.OwnerHandler
-	shift       *handlers.ShiftHandler
+	ticket       *handlers.TicketHandler
+	auth         *handlers.AuthHandler
+	accountEmail *handlers.AccountEmailHandler
+	institution  *handlers.InstitutionHandler
+	priority     *handlers.PriorityHandler
+	faq          *handlers.FaqHandler
+	chatbot      *handlers.ChatbotHandler
+	presence     *handlers.PresenceHandler
+	owner        *handlers.OwnerHandler
+	shift        *handlers.ShiftHandler
+	attachment   *handlers.AttachmentHandler
 }
 
 func main() {
@@ -49,12 +53,40 @@ func main() {
 	institutionRepo := repositories.NewInstitutionRepository(db)
 	priorityRepo := repositories.NewPriorityRepository(db)
 	faqRepo := repositories.NewFaqRepository(db)
+	emailRepo := repositories.NewEmailRepository(db)
+	emailVerifRepo := repositories.NewEmailVerificationRepository(db)
 	eventRepo := repositories.NewEventRepository(db)
 	ownerRepo := repositories.NewOwnerRepository(db)
 	shiftRepo := repositories.NewShiftRepository(db)
 
+	userRepo.EnsureIndexes(context.Background())
+	emailRepo.EnsureIndexes(context.Background())
+	emailVerifRepo.EnsureIndexes(context.Background())
 	eventRepo.EnsureIndexes(context.Background())
 	shiftRepo.EnsureIndexes(context.Background())
+
+	emailSvc := services.NewEmailService(services.EmailConfig{
+		Enabled:   cfg.EmailEnabled,
+		Host:      cfg.SMTPHost,
+		Port:      cfg.SMTPPort,
+		Username:  cfg.SMTPUser,
+		Password:  cfg.SMTPPass,
+		FromName:  cfg.SMTPFromName,
+		FromEmail: cfg.SMTPFromEmail,
+		PublicURL: cfg.AppPublicURL,
+		CheckMX:   cfg.SMTPCheckMX,
+	}, emailRepo, func(ticketID, userID primitive.ObjectID, desc string) {
+		_ = ticketRepo.InsertAuditLog(&models.AuditLog{
+			ID:          primitive.NewObjectID(),
+			TicketID:    ticketID,
+			UserID:      userID,
+			Type:        "EMAIL",
+			Description: desc,
+			InsertedAt:  time.Now().UTC(),
+		})
+	})
+
+	accountEmailSvc := services.NewAccountEmailService(userRepo, emailVerifRepo, emailSvc)
 
 	shiftService := services.NewShiftService(shiftRepo, services.ShiftServiceConfig{
 		HighLoadThreshold: cfg.ShiftHighLoadThreshold,
@@ -63,15 +95,17 @@ func main() {
 	})
 
 	h := appHandlers{
-		ticket:      handlers.NewTicketHandler(services.NewTicketService(ticketRepo, eventRepo)),
-		auth:        handlers.NewAuthHandler(services.NewAuthService(userRepo, cfg.HsiApiUrl)),
-		institution: handlers.NewInstitutionHandler(institutionRepo),
-		priority:    handlers.NewPriorityHandler(priorityRepo),
-		faq:         handlers.NewFaqHandler(faqRepo),
-		chatbot:     handlers.NewChatbotHandler(faqRepo, eventRepo),
-		presence:    handlers.NewPresenceHandler(eventRepo),
-		owner:       handlers.NewOwnerHandler(services.NewOwnerService(ownerRepo)),
-		shift:       handlers.NewShiftHandler(shiftService),
+		ticket:       handlers.NewTicketHandler(services.NewTicketService(ticketRepo, eventRepo, emailSvc)),
+		auth:         handlers.NewAuthHandler(services.NewAuthService(userRepo, cfg.HsiApiUrl)),
+		accountEmail: handlers.NewAccountEmailHandler(accountEmailSvc),
+		institution:  handlers.NewInstitutionHandler(institutionRepo),
+		priority:     handlers.NewPriorityHandler(priorityRepo),
+		faq:          handlers.NewFaqHandler(faqRepo),
+		chatbot:      handlers.NewChatbotHandler(faqRepo, eventRepo),
+		presence:     handlers.NewPresenceHandler(eventRepo),
+		owner:        handlers.NewOwnerHandler(services.NewOwnerService(ownerRepo)),
+		shift:        handlers.NewShiftHandler(shiftService),
+		attachment:   handlers.NewAttachmentHandler(db, os.Getenv("UPLOAD_DIR")),
 	}
 
 	router := setupRouter(h)
@@ -85,6 +119,9 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	h.attachment.StartCleanupWorker(ctx)
+	emailSvc.StartWorker(ctx)
 
 	go func() {
 		log.Printf("Servidor iniciado en el puerto %s", cfg.ServerPort)
@@ -109,6 +146,7 @@ func main() {
 
 func setupRouter(h appHandlers) *gin.Engine {
 	router := gin.Default()
+	router.MaxMultipartMemory = 8 << 20
 	router.Use(middleware.CORS())
 
 	supportOnly := middleware.RequireRoles("agent", "owner", "admin")
@@ -135,6 +173,14 @@ func setupRouter(h appHandlers) *gin.Engine {
 		protected := api.Group("")
 		protected.Use(middleware.AuthMiddleware())
 		{
+			accountEmail := protected.Group("/account/email")
+			{
+				accountEmail.GET("/status", h.accountEmail.GetStatus)
+				accountEmail.POST("/request-code", h.accountEmail.RequestCode)
+				accountEmail.POST("/verify", h.accountEmail.VerifyCode)
+				accountEmail.POST("/dismiss", h.accountEmail.DismissPrompt)
+			}
+
 			protected.GET("/institutions", h.institution.GetInstitutions)
 			protected.GET("/priorities", h.priority.GetPriorities)
 			protected.GET("/agents", h.ticket.GetAgents)
@@ -153,6 +199,10 @@ func setupRouter(h appHandlers) *gin.Engine {
 				presence.POST("/heartbeat", h.presence.Heartbeat)
 				presence.POST("/offline", h.presence.Offline)
 			}
+
+			protected.POST("/attachments", h.attachment.Upload)
+			protected.GET("/attachments/:id", h.attachment.Serve)
+			protected.GET("/attachments/:id/:filename", h.attachment.Serve)
 
 			tickets := protected.Group("/tickets")
 			{

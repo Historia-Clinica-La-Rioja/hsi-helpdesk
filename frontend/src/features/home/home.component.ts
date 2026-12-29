@@ -1,12 +1,16 @@
-import { Component, inject, signal, computed, effect } from '@angular/core';
+import { Component, DestroyRef, inject, signal, computed, effect } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { RouterOutlet, Router, NavigationEnd } from '@angular/router';
 import { filter } from 'rxjs';
-import { AuthService } from '../../core/services/auth.service';
+import { AuthService, UserProfile } from '../../core/services/auth.service';
 import { TicketService } from '../../core/services/ticket.service';
 import { PresenceService } from '../../core/services/presence.service';
 import { ChatbotWidgetComponent } from '../chatbot/chatbot-widget.component';
 import { HsiRobotLogoComponent } from '../../shared/components/hsi-robot-logo/hsi-robot-logo.component';
+import {
+  EmailModalMode,
+  EmailVerificationModalComponent
+} from '../../shared/components/email-verification-modal/email-verification-modal.component';
 
 @Component({
   selector: 'app-home',
@@ -14,6 +18,7 @@ import { HsiRobotLogoComponent } from '../../shared/components/hsi-robot-logo/hs
   imports: [
     ChatbotWidgetComponent,
     HsiRobotLogoComponent,
+    EmailVerificationModalComponent,
     RouterOutlet
   ],
   template: `
@@ -22,7 +27,8 @@ import { HsiRobotLogoComponent } from '../../shared/components/hsi-robot-logo/hs
         <div class="sidebar-top">
           <div
             class="user-avatar-circle"
-            [attr.data-tooltip]="(isUserRole() ? 'Perfil de usuario' : isOwnerRole() ? 'Perfil de propietario' : 'Perfil de agente') + ': ' + currentUserDisplayName()"
+            (click)="openManageEmailModal()"
+            [attr.data-tooltip]="(isUserRole() ? 'Perfil de usuario' : isOwnerRole() ? 'Perfil de propietario' : 'Perfil de agente') + ': ' + currentUserDisplayName() + ' · Gestionar correo'"
           >
             {{ currentUserInitials() }}
           </div>
@@ -122,6 +128,15 @@ import { HsiRobotLogoComponent } from '../../shared/components/hsi-robot-logo/hs
         </div>
 
         <div class="sidebar-bottom">
+          <div
+            class="sidebar-item email-btn"
+            [class.email-verified]="hasVerifiedEmail()"
+            (click)="openManageEmailModal()"
+            [title]="emailButtonTooltip()"
+          >
+            <span class="material-icons">{{ hasVerifiedEmail() ? 'mark_email_read' : 'mail_outline' }}</span>
+          </div>
+
           <div class="sidebar-item profile-btn" (click)="onLogout()" title="Cerrar sesión">
             <span class="material-icons">logout</span>
           </div>
@@ -144,6 +159,13 @@ import { HsiRobotLogoComponent } from '../../shared/components/hsi-robot-logo/hs
         }
       </main>
     </div>
+
+    @if (showEmailModal()) {
+      <app-email-verification-modal
+        [mode]="emailModalMode()"
+        (closed)="onEmailModalClosed()"
+      ></app-email-verification-modal>
+    }
 
     @if (showLogoutConfirm()) {
       <div class="logout-overlay">
@@ -264,7 +286,7 @@ import { HsiRobotLogoComponent } from '../../shared/components/hsi-robot-logo/hs
       letter-spacing: 0.5px;
       flex-shrink: 0;
       position: relative;
-      cursor: default;
+      cursor: pointer;
       box-shadow: 0 2px 8px rgba(119, 194, 216, 0.35);
       transition: box-shadow 0.2s ease, transform 0.2s ease;
     }
@@ -305,6 +327,13 @@ import { HsiRobotLogoComponent } from '../../shared/components/hsi-robot-logo/hs
       display: flex;
       flex-direction: column;
       gap: 16px;
+      align-items: center;
+    }
+
+    .sidebar-bottom {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
       align-items: center;
     }
 
@@ -352,6 +381,23 @@ import { HsiRobotLogoComponent } from '../../shared/components/hsi-robot-logo/hs
       color: var(--color-text-muted);
       cursor: not-allowed;
       opacity: 0.6;
+    }
+
+    .sidebar-item.email-btn {
+      color: #fbbf24;
+    }
+
+    .sidebar-item.email-btn.email-verified {
+      color: #4ade80;
+    }
+
+    .sidebar-item.email-btn:hover {
+      background-color: rgba(255, 255, 255, 0.08);
+      color: #fde68a;
+    }
+
+    .sidebar-item.email-btn.email-verified:hover {
+      color: #86efac;
     }
 
     .notification-badge {
@@ -713,6 +759,7 @@ export class HomeComponent {
   private readonly authService = inject(AuthService);
   private readonly ticketService = inject(TicketService);
   private readonly presenceService = inject(PresenceService);
+  private readonly destroyRef = inject(DestroyRef);
   public readonly router = inject(Router);
 
   currentUserRole = computed(() => (this.authService.currentUser()?.role || '').toLowerCase());
@@ -745,24 +792,69 @@ export class HomeComponent {
     return user.firstName || user.username || 'Usuario';
   });
 
+  userEmail = computed(() => this.authService.currentUser()?.email || '');
+  hasVerifiedEmail = computed(
+    () => !!this.authService.currentUser()?.emailVerified && !!this.userEmail()
+  );
+  emailButtonTooltip = computed(() =>
+    this.hasVerifiedEmail()
+      ? `Correo verificado: ${this.userEmail()} (clic para cambiar)`
+      : 'Agregar correo para notificaciones'
+  );
+
   showLogoutConfirm = signal(false);
   showAboutModal = signal(false);
+  showEmailModal = signal(false);
+  emailModalMode = signal<EmailModalMode>('onboarding');
+
+  private initializedUserId: string | null = null;
 
   constructor() {
     effect(() => {
       const user = this.authService.currentUser();
-      if (!user) return;
+      if (!user) {
+        this.initializedUserId = null;
+        return;
+      }
+
+      if (this.initializedUserId === user.id) {
+        return;
+      }
+      this.initializedUserId = user.id;
 
       this.presenceService.start();
       this.ticketService.loadTicketsForUser(user.username);
       this.checkAgentRedirect();
 
-      if (typeof localStorage !== 'undefined' && user.role?.toLowerCase() === 'user') {
-        const aboutShownKey = `hsi_about_shown_${user.id}`;
-        if (!localStorage.getItem(aboutShownKey)) {
-          this.showAboutModal.set(true);
-        }
+      if (user.shouldPromptEmail) {
+        this.emailModalMode.set('onboarding');
+        this.showEmailModal.set(true);
+        return;
       }
+
+      if (user.shouldPromptEmail === undefined) {
+        this.authService
+          .refreshEmailStatus()
+          .pipe(takeUntilDestroyed(this.destroyRef))
+          .subscribe({
+            next: res => {
+              if (res.data?.should_prompt_email) {
+                this.emailModalMode.set('onboarding');
+                this.showEmailModal.set(true);
+              } else {
+                this.maybeShowAboutModal(user);
+              }
+            },
+            error: () => this.maybeShowAboutModal(user)
+          });
+        return;
+      }
+
+      this.maybeShowAboutModal(user);
+      this.authService
+        .refreshEmailStatus()
+        .pipe(takeUntilDestroyed(this.destroyRef))
+        .subscribe({ error: () => {} });
     });
 
     this.router.events
@@ -835,6 +927,31 @@ export class HomeComponent {
       return !view || view === 'list';
     }
     return view === viewParam;
+  }
+
+  openManageEmailModal(): void {
+    this.emailModalMode.set('manage');
+    this.showEmailModal.set(true);
+  }
+
+  onEmailModalClosed(): void {
+    const wasOnboarding = this.emailModalMode() === 'onboarding';
+    this.showEmailModal.set(false);
+    if (wasOnboarding) {
+      const user = this.authService.currentUser();
+      if (user) {
+        this.maybeShowAboutModal(user);
+      }
+    }
+  }
+
+  private maybeShowAboutModal(user: UserProfile): void {
+    if (typeof localStorage !== 'undefined' && user.role?.toLowerCase() === 'user') {
+      const aboutShownKey = `hsi_about_shown_${user.id}`;
+      if (!localStorage.getItem(aboutShownKey)) {
+        this.showAboutModal.set(true);
+      }
+    }
   }
 
   closeAboutModal(): void {
